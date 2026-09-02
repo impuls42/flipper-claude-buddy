@@ -4,12 +4,8 @@ set -euo pipefail
 # SessionStart hook: ensure bridge is running, then notify Flipper.
 # Adapted for Claude Code plugin: uses CLAUDE_PLUGIN_ROOT and CLAUDE_PLUGIN_DATA.
 
-SOCKET="/tmp/claude-flipper-bridge.sock"
-PIDFILE="/tmp/claude-flipper-bridge.pid"
-LOG="/tmp/claude-flipper-bridge.log"
-# One marker file per live session, replacing upstream's single refcount file.
-# See "Session tracking" below.
-SESSIONS_DIR="/tmp/claude-flipper-bridge.sessions"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$SCRIPT_DIR/_runtime.sh"
 
 # Read hook payload from stdin and extract source for display subtext.
 PAYLOAD=$(cat)
@@ -102,12 +98,12 @@ if [ -S "$SOCKET" ] && [ -f "$PIDFILE" ]; then
     if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null && [ "$INSTALLED_HASH" != "$CURRENT_HASH" ]; then
         echo "[bridge] Bridge code changed; restarting daemon $OLD_PID..." >&2
         kill "$OLD_PID" 2>/dev/null || true
-        rm -f "$SOCKET" "$PIDFILE"; rm -rf "$SESSIONS_DIR"
+        rm -f "$SOCKET" "$PIDFILE"
         OLD_PID=""
     fi
     if [ -n "$OLD_PID" ] && ! kill -0 "$OLD_PID" 2>/dev/null; then
         echo "[bridge] Cleaning up stale bridge (pid $OLD_PID gone)..." >&2
-        rm -f "$SOCKET" "$PIDFILE"; rm -rf "$SESSIONS_DIR"
+        rm -f "$SOCKET" "$PIDFILE"
     fi
 elif [ -S "$SOCKET" ] && [ ! -f "$PIDFILE" ]; then
     # Socket exists but no pidfile — check if anything is listening
