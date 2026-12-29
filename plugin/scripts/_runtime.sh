@@ -22,6 +22,14 @@ flipper_runtime_dir() {
     fi
 }
 
+# The hooks need an nc with Unix-socket support (-U).  macOS ships one, but a
+# GNU netcat from Homebrew earlier in PATH lacks it, and because the hooks
+# ignore nc errors every message would be lost silently.
+case "${OSTYPE:-}" in
+    # No hook reads the reply, and hook stdout goes to Claude, so drop it.
+    darwin*) nc() { /usr/bin/nc "$@" >/dev/null; } ;;
+esac
+
 FLIPPER_RUNTIME_DIR="$(flipper_runtime_dir)"
 SOCKET="${FLIPPER_BRIDGE_SOCKET:-$FLIPPER_RUNTIME_DIR/claude-flipper-bridge.sock}"
 PIDFILE="$FLIPPER_RUNTIME_DIR/claude-flipper-bridge.pid"

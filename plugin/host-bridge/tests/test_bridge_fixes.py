@@ -134,6 +134,20 @@ class Hooks(unittest.TestCase):
                      run(sys.executable, "-B", "-c", f"import sys; sys.path.insert(0, {str(SCRIPTS.parent / 'host-bridge')!r}); from bridge import config; print(config.SOCKET_PATH)")}
             self.assertEqual(len(paths), 1, paths)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS ships the right nc")
+    def test_shell_hooks_work_with_gnu_netcat_first_in_path(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as d:
+            Path(d, "nc").write_text("#!/bin/sh\necho \"nc: invalid option -- U\" >&2; exit 1\n"); os.chmod(d + "/nc", 0o755)
+            srv = socket.socket(socket.AF_UNIX); srv.bind(d + "/s"); srv.listen(); srv.settimeout(5)
+            got = []
+            def serve():
+                c, _ = srv.accept(); got.append(json.loads(c.recv(4096))); c.sendall(b"{}"); c.close()
+            t = threading.Thread(target=serve, daemon=True); t.start()
+            env = {**os.environ, "PATH": d + ":" + os.environ["PATH"], "FLIPPER_BRIDGE_SOCKET": d + "/s", "FLIPPER_BRIDGE_RUNTIME_DIR": d}
+            subprocess.run([SCRIPTS / "on-stop.sh"], input="{}", text=True, env=env, timeout=10, check=True)
+            t.join(6); srv.close()
+            self.assertEqual(got and got[0]["action"], "notify")
+
     def test_always_is_a_one_time_allow(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as d:
             srv = socket.socket(socket.AF_UNIX); srv.bind(d + "/s"); srv.listen()

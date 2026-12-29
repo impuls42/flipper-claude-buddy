@@ -23,7 +23,7 @@ SOCK="${FLIPPER_BRIDGE_SOCKET:-${DIR%/}/claude-flipper-bridge.sock}"
 DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}")}"
 SOCK="${FLIPPER_BRIDGE_SOCKET:-${DIR%/}/claude-flipper-bridge.sock}"
 echo '{"action":"notify","sound":"SOUND","vibro":VIBRO,"text":"TITLE","subtext":"SUBTITLE"}' \
-  | nc -U "$SOCK"
+  | /usr/bin/nc -U "$SOCK"
 ```
 
 - `SOUND` — one of the sound names below
@@ -56,7 +56,7 @@ Task completed:
 DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}")}"
 SOCK="${FLIPPER_BRIDGE_SOCKET:-${DIR%/}/claude-flipper-bridge.sock}"
 echo '{"action":"notify","sound":"success","vibro":true,"text":"Done","subtext":"Tests passed"}' \
-  | nc -U "$SOCK"
+  | /usr/bin/nc -U "$SOCK"
 ```
 
 Error occurred:
@@ -64,7 +64,7 @@ Error occurred:
 DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}")}"
 SOCK="${FLIPPER_BRIDGE_SOCKET:-${DIR%/}/claude-flipper-bridge.sock}"
 echo '{"action":"notify","sound":"error","vibro":true,"text":"Build failed","subtext":""}' \
-  | nc -U "$SOCK"
+  | /usr/bin/nc -U "$SOCK"
 ```
 
 Silent status update:
@@ -72,7 +72,7 @@ Silent status update:
 DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}")}"
 SOCK="${FLIPPER_BRIDGE_SOCKET:-${DIR%/}/claude-flipper-bridge.sock}"
 echo '{"action":"notify","sound":"alert","vibro":false,"text":"Thinking...","subtext":""}' \
-  | nc -U "$SOCK"
+  | /usr/bin/nc -U "$SOCK"
 ```
 
 ## Rules

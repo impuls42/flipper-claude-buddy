@@ -110,7 +110,7 @@ if [ -S "$SOCKET" ] && [ -f "$PIDFILE" ]; then
     fi
 elif [ -S "$SOCKET" ] && [ ! -f "$PIDFILE" ]; then
     # Socket exists but no pidfile — check if anything is listening
-    if ! echo '{}' | nc -U "$SOCKET" -w 1 >/dev/null 2>&1; then
+    if ! echo '{}' | nc -w 1 -U "$SOCKET" >/dev/null 2>&1; then
         echo "[bridge] Cleaning up orphaned socket..." >&2
         rm -f "$SOCKET"
     fi

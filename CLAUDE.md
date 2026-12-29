@@ -39,7 +39,7 @@ FLIPPER_LOG_LEVEL=debug            # verbose logs
 ```bash
 DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}")}"
 echo '{"action":"notify","sound":"success","vibro":true,"text":"Test","subtext":""}' \
-  | nc -U "${DIR%/}/claude-flipper-bridge.sock"
+  | /usr/bin/nc -U "${DIR%/}/claude-flipper-bridge.sock"
 ```
 
 ## Architecture
