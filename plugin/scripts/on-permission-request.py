@@ -102,14 +102,12 @@ def main():
         sys.exit(1)
 
     allowed = result.get("allowed", False)
-    always = result.get("always", False)
 
+    # "Always" is deliberately treated as a one-time allow.  Returning
+    # updatedPermissions would save a standing rule in Claude Code's settings,
+    # and 21 characters on the Flipper's screen are not enough to decide that.
     if allowed:
         decision = {"behavior": "allow"}
-        if always:
-            suggestions = hook_input.get("permission_suggestions", [])
-            if suggestions:
-                decision["updatedPermissions"] = suggestions
         output = {
             "hookSpecificOutput": {
                 "hookEventName": "PermissionRequest",

@@ -152,10 +152,11 @@ class Daemon:
             allowed = data.get("allow", False)
             always = data.get("always", False)
             esc = data.get("esc", False)
-            log.info("Flipper perm_resp: allow=%s always=%s esc=%s future=%s",
+            log.info("Flipper perm_resp: allow=%s always=%s (ignored) esc=%s future=%s",
                      allowed, always, esc, self._perm_future is not None)
             if self._perm_future and not self._perm_future.done():
-                self._perm_future.set_result({"allow": allowed, "always": always})
+                # One-time only; see on-permission-request.py.
+                self._perm_future.set_result({"allow": allowed, "always": False})
             if esc:
                 await self._send_keystroke("escape")
 

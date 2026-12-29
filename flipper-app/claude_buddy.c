@@ -461,9 +461,9 @@ static void process_message(App* app, ProtocolMessage* msg) {
         } else {
             notify_play(app->notifications, SoundPerm, LedStateOff);
         }
-        /* Desktop wire protocol has no "always" decision — hide the
-         * toggle there. Bridge keeps it. */
-        ui_show_permission(app->ui, msg->text, msg->text2, /*allow_always*/ !desktop);
+        /* No "always" toggle: a standing rule should not be granted from 21
+         * characters of detail.  The hook and bridge ignore it as well. */
+        ui_show_permission(app->ui, msg->text, msg->text2, /*allow_always*/ false);
         break;
     }
 
