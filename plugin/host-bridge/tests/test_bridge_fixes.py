@@ -24,9 +24,10 @@ class FakePort:
         try:
             while data := os.read(self.master, 4096):
                 if not self.app:
-                    os.write(self.master, data + b"\r\n>: ")
+                    os.write(self.master, b"Welcome to Flipper Zero\r\n\r\n>: " + data.rstrip(b"\n"))
                 elif b'"ping"' in data:
-                    os.write(self.master, b'{"v":1,"t":"hello","d":{"fw":"t","bt":"Pixelo"}}\n')
+                    os.write(self.master, b'{"v":1,"t":"hello","d":{"fw":"t","bt":"Pixelo"}}\n{"v":1,"t":"po')
+                    os.write(self.master, b'ng","d":{}}\n')
         except OSError:
             pass
 
@@ -55,13 +56,16 @@ UUID = config.FLIPPER_ADV_UUID
 class Usb(unittest.IsolatedAsyncioTestCase):
     async def test_cli_is_not_taken_for_the_app(self):
         with mock.patch.object(config, "SERIAL_PORT", FakePort(app=False).path):
+            t0 = asyncio.get_running_loop().time()
             self.assertFalse(await UsbTransport().connect())
+            self.assertLess(asyncio.get_running_loop().time() - t0, 1)  # lets go early
 
     async def test_app_connects_and_hello_is_kept(self):
         with mock.patch.object(config, "SERIAL_PORT", FakePort(app=True).path):
             t = UsbTransport()
             self.assertTrue(await t.connect())
             self.assertEqual(json.loads(await t.readline())["d"]["bt"], "Pixelo")
+            self.assertEqual(json.loads(await t.readline())["t"], "pong")  # split across reads
             t.close()
 
     async def test_auto_stays_off_ble_while_flipper_is_on_the_cable(self):

@@ -16,7 +16,8 @@ class UsbTransport(Transport):
     def __init__(self):
         self._reader = None
         self._writer = None
-        self._pending = b""  # handshake reply, handed to the first readline()
+        self._pending = b""  # read during the handshake, handed to readline()
+        self._last_problem = ""
 
     # ── Transport interface ────────────────────────────────────────
 
@@ -24,7 +25,7 @@ class UsbTransport(Transport):
         self._pending = b""
         port = self._detect_port()
         if not port:
-            log.warning("USB: no Flipper serial port found")
+            self._problem("USB: no Flipper serial port found")
             return False
         try:
             self._reader, self._writer = await serial_asyncio.open_serial_connection(
@@ -36,16 +37,17 @@ class UsbTransport(Transport):
         # With the app closed or running on BLE the port is the Flipper CLI.
         # Staying on it would keep the bridge off BLE until the cable is pulled.
         if not await self._handshake():
-            log.warning("USB: no reply from the app on %s (Flipper CLI?)", port)
+            self._problem(f"USB: Claude Buddy is not answering on {port}")
             self.close()
             return False
+        self._last_problem = ""
         log.info("USB: connected on %s", port)
         return True
 
     async def readline(self) -> bytes:
         if self._pending:
-            line, self._pending = self._pending, b""
-            return line
+            line, sep, self._pending = self._pending.partition(b"\n")
+            return line + sep if sep else line + await self._reader.readline()
         return await self._reader.readline()
 
     async def write(self, data: bytes) -> None:
@@ -68,19 +70,30 @@ class UsbTransport(Transport):
             return t is not None and t.is_closing()
         return False
 
+    def _problem(self, text: str) -> None:
+        """Log a connect problem once, not on every retry."""
+        log.log(logging.DEBUG if text == self._last_problem else logging.WARNING, text)
+        self._last_problem = text
+
     async def _handshake(self) -> bool:
         """Ping and wait for the app's hello/pong, keeping that line for the daemon."""
 
         async def wait_reply() -> bool:
-            while True:
-                line = await self._reader.readline()
-                if not line:
+            buf = b""
+            while chunk := await self._reader.read(4096):
+                buf += chunk
+                # The CLI echoes our ping back (without a newline); the app
+                # never sends one.  Let go of the port right away so qFlipper
+                # and others can use it.
+                if b'"ping"' in buf:
                     return False
-                msg = protocol.decode(line)
-                # The CLI echoes our ping back, so only a reply counts.
-                if msg and msg.get("t") in ("hello", "pong"):
-                    self._pending = line
-                    return True
+                *lines, rest = buf.split(b"\n")
+                for i, line in enumerate(lines):
+                    msg = protocol.decode(line)
+                    if msg and msg.get("t") in ("hello", "pong"):
+                        self._pending = b"\n".join([*lines[i:], rest])
+                        return True
+            return False
 
         try:
             self._writer.write(protocol.ping_msg())

@@ -129,7 +129,7 @@ class SerialConnection:
 
             if not self.connected:
                 self._cancel_tasks()
-                log.info("Attempting to reconnect…")
+                log.debug("Attempting to reconnect…")
                 if await self.connect():
                     self._read_task = asyncio.create_task(self.read_loop())
                     self._ping_task = asyncio.create_task(self.ping_loop())

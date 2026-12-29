@@ -23,7 +23,7 @@ class AutoTransport(Transport):
     # ── Transport interface ────────────────────────────────────────
 
     async def connect(self) -> bool:
-        log.info("Auto: trying USB…")
+        log.debug("Auto: trying USB…")
         if await self._usb.connect():
             self._active = self._usb
             log.info("Auto: using USB")
@@ -34,7 +34,7 @@ class AutoTransport(Transport):
             # opened, the app will use USB, so keep retrying that.  On BLE we
             # would only find the stock firmware's identical serial service
             # and stay attached to it.
-            log.info("Auto: Flipper is on USB but Claude Buddy is not open there")
+            log.debug("Auto: Flipper is on USB, waiting for Claude Buddy to open")
             self._active = None
             return False
 
