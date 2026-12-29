@@ -92,6 +92,28 @@ FLIPPER_ADV_UUID = "00003082-0000-1000-8000-00805f9b34fb"
 # does not include service UUIDs (e.g. OS-level advertisement caching).
 BT_DEVICE_NAME   = os.environ.get("FLIPPER_BT_NAME", "Flipper")
 BT_SCAN_TIMEOUT  = float(os.environ.get("FLIPPER_BT_SCAN_TIMEOUT", "10"))
+# The BLE link carries keystrokes and permission decisions, and every Flipper
+# advertises the same service UUID.  Once we know the user's Flipper (name set
+# by the user or cached from a USB hello), accept only that one.  Names can be
+# forged, so this prevents mix-ups and drive-bys, not a targeted attacker;
+# FLIPPER_BT_ADDRESS pins the exact peer (see "BT: found <name> (<addr>)").
+BT_ADDRESS = os.environ.get("FLIPPER_BT_ADDRESS", "").strip()
+
+
+def bt_pet_name(name: str) -> str:
+    """Reduce any form of a Flipper's name to the bare pet name.
+
+    The app reports "Pixelo", BLE advertises "Flipper Pixelo" and macOS may
+    show a cached "flip_Pixelo".  Returns "" for the generic "Flipper".
+    """
+    n = (name or "").strip().lower()
+    for prefix in ("flipper", "flip_"):
+        if n.startswith(prefix):
+            n = n[len(prefix):].strip()
+            break
+    return n
+
+
 BT_WRITE_CHUNK   = 128  # max bytes per BLE write; capped to negotiated MTU-3 at runtime
 
 # Dual CDC mode: Flipper exposes two serial ports.

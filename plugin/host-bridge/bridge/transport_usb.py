@@ -90,6 +90,11 @@ class UsbTransport(Transport):
             log.debug("USB: handshake failed: %r", e)
             return False
 
+    @property
+    def flipper_present(self) -> bool:
+        """True if the port is certainly a Flipper (macOS names it flip_<name>)."""
+        return "flip_" in (self._detect_port() or "")
+
     # ── Port detection ─────────────────────────────────────────────
 
     def _detect_port(self) -> str | None:

@@ -29,6 +29,15 @@ class AutoTransport(Transport):
             log.info("Auto: using USB")
             return True
 
+        if self._usb.flipper_present:
+            # The Flipper is on the cable but its app is not answering.  When
+            # opened, the app will use USB, so keep retrying that.  On BLE we
+            # would only find the stock firmware's identical serial service
+            # and stay attached to it.
+            log.info("Auto: Flipper is on USB but Claude Buddy is not open there")
+            self._active = None
+            return False
+
         log.info("Auto: USB not found, trying BLE…")
         if await self._bt.connect():
             self._active = self._bt

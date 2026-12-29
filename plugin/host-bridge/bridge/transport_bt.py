@@ -19,6 +19,8 @@ Install dependency:  pip install bleak   (or: pip install ".[bt]")
 
 import asyncio
 import logging
+import os
+import sys
 
 from . import config
 from .transport import Transport
@@ -30,6 +32,34 @@ FLIPPER_SERIAL_TX_UUID = "19ed82ae-ed21-4c9d-4145-228e61fe0000"  # Flipper→hos
 FLIPPER_SERIAL_RX_UUID = "19ed82ae-ed21-4c9d-4145-228e62fe0000"  # host→Flipper (write)
 
 
+def _macos_bluetooth_blocked() -> str:
+    """Return why macOS would refuse Bluetooth, or "" if it can be used.
+
+    macOS kills (SIGABRT) a process that touches CoreBluetooth when the app
+    responsible for it has no Bluetooth usage description, e.g. a bridge
+    started by the Claude desktop app.  Asking for the authorization status is
+    safe; anything beyond that is not.
+    """
+    if sys.platform != "darwin":
+        return ""
+    try:
+        from CoreBluetooth import CBManager
+
+        status = CBManager.authorization()
+    except Exception as e:
+        log.debug("BT: authorization check failed: %r", e)
+        return ""
+    if status == 3:  # allowedAlways
+        return ""
+    if status in (1, 2):  # restricted, denied
+        return ("Bluetooth is turned off for this app in System Settings → "
+                "Privacy & Security → Bluetooth. Use the USB cable.")
+    if os.environ.get("TERM_PROGRAM"):  # terminals can show the permission prompt
+        return ""
+    return ("macOS does not allow Bluetooth for the app that started this bridge. "
+            "Use the USB cable, or start Claude Code from a terminal.")
+
+
 class BtTransport(Transport):
     def __init__(self):
         self._client = None
@@ -38,6 +68,7 @@ class BtTransport(Transport):
         self._rx_buf = bytearray()
         self._rx_event = asyncio.Event()
         self._closed = True
+        self._blocked_logged = False
 
     # ── Transport interface ────────────────────────────────────────
 
@@ -48,23 +79,41 @@ class BtTransport(Transport):
             log.error("BT transport requires bleak:  pip install bleak")
             return False
 
+        blocked = _macos_bluetooth_blocked()
+        if blocked:
+            if not self._blocked_logged:
+                log.warning("BT: %s", blocked)
+                self._blocked_logged = True
+            return False
+
         adv_uuid = config.FLIPPER_ADV_UUID.lower()
         name_prefix = config.BT_DEVICE_NAME
+        pinned = config.BT_ADDRESS.lower()
+        wanted = config.bt_pet_name(name_prefix)
 
         def _is_flipper(device, adv_data) -> bool:
+            if pinned:
+                return str(device.address).lower() == pinned
+            if wanted:
+                names = (adv_data.local_name, device.name)
+                return any(config.bt_pet_name(n) == wanted for n in names if n)
             # Primary: 0xFEAF is broadcast in every Flipper advertisement packet.
             if adv_uuid in [u.lower() for u in adv_data.service_uuids]:
                 return True
             # Fallback: name prefix, for OS-level ad caches that strip service UUIDs.
             return bool(name_prefix and device.name and device.name.startswith(name_prefix))
 
-        log.info(
-            "BT: scanning for Flipper (UUID %s or name prefix %r, timeout %.0fs)…",
-            config.FLIPPER_ADV_UUID, name_prefix, config.BT_SCAN_TIMEOUT,
-        )
+        timeout = config.BT_SCAN_TIMEOUT
+        if pinned or wanted:
+            log.info("BT: scanning for %s only (timeout %.0fs)…", pinned or repr(name_prefix), timeout)
+        else:
+            log.warning(
+                "BT: no Flipper name known yet, will connect to the first Flipper in range "
+                "(timeout %.0fs). Connect once over USB or set FLIPPER_BT_NAME.", timeout,
+            )
         device = await BleakScanner.find_device_by_filter(
             _is_flipper,
-            timeout=config.BT_SCAN_TIMEOUT,
+            timeout=timeout,
         )
         if device is None:
             log.warning("BT: Flipper not found — is Bluetooth enabled and advertising?")
