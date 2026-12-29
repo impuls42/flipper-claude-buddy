@@ -811,7 +811,7 @@ static int info_menu_step(int from, int delta) {
 
 static const char* about_lines[] = {
     "Claude Buddy",
-    "v0.6",
+    "v0.6-enc",
     "Claude Code companion",
     "by jxw1102",
     "github.com/jxw1102",

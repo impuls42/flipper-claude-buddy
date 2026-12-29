@@ -556,8 +556,6 @@ static void process_message(App* app, ProtocolMessage* msg) {
             app_settings_set_device_name(msg->nus_name);
             view_dispatcher_send_custom_event(
                 app->ui->view_dispatcher, CustomEventNusReadvertise);
-        } else if(strcmp(msg->pending_ack, "unpair") == 0) {
-            transport_nus_forget_bonds();
         } else if(strcmp(msg->pending_ack, "char_begin") == 0) {
             if(!nus_charpack_begin(msg->nus_name)) {
                 /* Spec: don't ack char_begin on failure — desktop will
@@ -590,6 +588,12 @@ static void process_message(App* app, ProtocolMessage* msg) {
             len = nus_build_ack(app->tx_buf, sizeof(app->tx_buf), msg->pending_ack, n);
         }
         if(len > 0) transport_send(app->transport, app->tx_buf, len);
+
+        if(strcmp(msg->pending_ack, "unpair") == 0) {
+            /* Erasing bonds drops the link, so let the ack go out first. */
+            furi_delay_ms(100);
+            transport_nus_forget_bonds();
+        }
     }
 }
 
