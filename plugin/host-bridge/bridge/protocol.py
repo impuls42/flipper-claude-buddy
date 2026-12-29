@@ -59,6 +59,11 @@ def menu_msg(items: list[str]) -> bytes:
     return encode("menu", {"items": "|".join(items)})
 
 
+def cmdmap_msg(full_commands: dict[str, str]) -> bytes:
+    """For Flipper Bridge.app only: labels the Flipper's menu cut off, in full."""
+    return encode("cmdmap", full_commands)
+
+
 def perm_msg(tool: str, detail: str = "") -> bytes:
     d: dict = {"tool": tool[:21]}
     if detail:

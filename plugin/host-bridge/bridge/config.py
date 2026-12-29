@@ -40,6 +40,9 @@ SOCKET_PATH = os.environ.get(
     os.path.join(RUNTIME_DIR, "claude-flipper-bridge.sock"),
 )
 
+# Socket of the optional macOS app that owns the Flipper link and the typing
+HELPER_SOCKET_PATH = os.path.join(RUNTIME_DIR, "claude-flipper-helper.sock")
+
 SERIAL_BAUD = 115200
 
 SERIAL_PORT = os.environ.get("FLIPPER_SERIAL_PORT", "")

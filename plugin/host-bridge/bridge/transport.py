@@ -6,6 +6,9 @@ from abc import ABC, abstractmethod
 class Transport(ABC):
     """Raw byte transport: connect, read lines, write bytes, close."""
 
+    # True if button presses are turned into keystrokes on the other side
+    types_itself = False
+
     @abstractmethod
     async def connect(self) -> bool:
         """Open the connection. Returns True on success."""

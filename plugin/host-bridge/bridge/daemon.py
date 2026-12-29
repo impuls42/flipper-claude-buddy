@@ -10,7 +10,7 @@ from . import config, protocol
 from .claude_ipc import ClaudeIPC
 from .serial_conn import SerialConnection
 from .transport import Transport
-from .input import InputBackend, create_backend as create_input_backend
+from .input import HelperInputBackend, InputBackend, create_backend as create_input_backend
 from .voice import DictationBackend, create_backend as create_dictation_backend
 
 log = logging.getLogger(__name__)
@@ -21,7 +21,8 @@ class Daemon:
         self.serial = SerialConnection(transport)
         self.ipc = ClaudeIPC()
         self._dictation: DictationBackend = dictation or create_dictation_backend()
-        self._input: InputBackend = input_backend or create_input_backend()
+        self._own_input: InputBackend = input_backend or create_input_backend()
+        self._helper_input = HelperInputBackend()
         self._dictating = False
         self._claude_connected = False
         self._perm_future: asyncio.Future | None = None
@@ -33,6 +34,19 @@ class Daemon:
         self.serial.on_message(self._handle_flipper_msg)
         self.serial.on_connect(self._send_initial_state)
         self.ipc.on_action(self._handle_ipc_action)
+
+    @property
+    def _input(self) -> InputBackend:
+        return self._helper_input if self.serial.types_itself else self._own_input
+
+    async def _send_menu(self, commands: list[str]) -> None:
+        if self.serial.types_itself:
+            await self.serial.send(protocol.cmdmap_msg(
+                {label: full for label, full in self._cmd_map.items() if label != full}
+            ))
+        menu_bytes = protocol.menu_msg(commands)
+        log.debug("Sending menu (%d commands, %d bytes)", len(commands), len(menu_bytes))
+        await self.serial.send(menu_bytes)
 
     async def _handle_flipper_msg(self, msg: dict):
         msg_type = msg.get("t", "")
@@ -64,9 +78,7 @@ class Daemon:
             # Send command menu
             commands = self._load_commands()
             if commands:
-                menu_bytes = protocol.menu_msg(commands)
-                log.debug("Sending menu (%d commands, %d bytes)", len(commands), len(menu_bytes))
-                await self.serial.send(menu_bytes)
+                await self._send_menu(commands)
             else:
                 log.warning("No commands loaded — menu not sent")
             self._menu_sent = True
@@ -124,7 +136,8 @@ class Daemon:
                     )
                     log.info("Dictation stopped")
                 else:
-                    await self._dictation.start()
+                    if not self.serial.types_itself:  # else the app already did
+                        await self._dictation.start()
                     self._dictating = True
                     # Button already played sound+vibro locally; just start LED blink
                     await self.serial.send(
@@ -166,9 +179,7 @@ class Daemon:
                 self._menu_sent = True
                 commands = self._load_commands()
                 if commands:
-                    menu_bytes = protocol.menu_msg(commands)
-                    log.debug("Sending menu (%d commands, %d bytes)", len(commands), len(menu_bytes))
-                    await self.serial.send(menu_bytes)
+                    await self._send_menu(commands)
                 if self._claude_connected:
                     await self.serial.send(protocol.state_msg(True))
 
@@ -203,7 +214,7 @@ class Daemon:
             # Refresh commands for the (possibly new) project
             commands = self._load_commands()
             if commands and self.serial.connected:
-                await self.serial.send(protocol.menu_msg(commands))
+                await self._send_menu(commands)
             return {"status": "ok"}
 
         elif action == "claude_disconnect":
@@ -565,7 +576,7 @@ class Daemon:
 
     def _apply_active_target(self) -> None:
         active = next(reversed(self._session_targets.values()), None)
-        self._input.set_target(active)
+        self._own_input.set_target(active)
 
     def _register_target(self, request: dict) -> str | None:
         target = self._normalize_target(request)

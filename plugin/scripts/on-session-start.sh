@@ -116,6 +116,19 @@ elif [ -S "$SOCKET" ] && [ ! -f "$PIDFILE" ]; then
     fi
 fi
 
+# If the optional macOS app is installed (see mac-helper/), it owns the Flipper
+# link and the typing. It quits by itself when no session needs it.
+HELPER_APP="$HOME/Applications/Flipper Bridge.app"
+HELPER_SOCKET="$FLIPPER_RUNTIME_DIR/claude-flipper-helper.sock"
+if [ -d "$HELPER_APP" ] && [ "${FLIPPER_TRANSPORT:-auto}" = "auto" ]; then
+    # Harmless if it is running; -g keeps the current window in front.
+    /usr/bin/open -g "$HELPER_APP" >/dev/null 2>&1 || true
+    for i in $(seq 1 20); do
+        [ -S "$HELPER_SOCKET" ] && break
+        sleep 0.1
+    done
+fi
+
 # Start bridge if not already running
 if [ ! -S "$SOCKET" ]; then
     echo "[bridge] Starting flipper bridge..." >&2

@@ -24,6 +24,10 @@ class SerialConnection:
     def on_connect(self, callback):
         self._on_connect = callback
 
+    @property
+    def types_itself(self) -> bool:
+        return self._transport.types_itself
+
     # ── Connection ─────────────────────────────────────────────────
 
     async def connect(self) -> bool:

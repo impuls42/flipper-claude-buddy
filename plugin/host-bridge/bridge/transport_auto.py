@@ -10,12 +10,14 @@ import logging
 from .transport import Transport
 from .transport_usb import UsbTransport
 from .transport_bt import BtTransport
+from .transport_helper import HelperTransport
 
 log = logging.getLogger(__name__)
 
 
 class AutoTransport(Transport):
     def __init__(self):
+        self._helper = HelperTransport()
         self._usb = UsbTransport()
         self._bt = BtTransport()
         self._active: Transport | None = None
@@ -23,6 +25,15 @@ class AutoTransport(Transport):
     # ── Transport interface ────────────────────────────────────────
 
     async def connect(self) -> bool:
+        if await self._helper.available():
+            # The app finds the Flipper on its own.  Do not compete with it.
+            log.debug("Auto: using Flipper Bridge.app")
+            self._active = self._helper
+            if await self._helper.wait_for_flipper():
+                return True
+            self._active = None
+            return False
+
         log.debug("Auto: trying USB…")
         if await self._usb.connect():
             self._active = self._usb
@@ -46,6 +57,10 @@ class AutoTransport(Transport):
 
         self._active = None
         return False
+
+    @property
+    def types_itself(self) -> bool:
+        return self._active is not None and self._active.types_itself
 
     async def readline(self) -> bytes:
         return await self._active.readline()
