@@ -37,7 +37,7 @@ FLIPPER_LOG_LEVEL=debug            # verbose logs
 
 ### Testing IPC
 ```bash
-DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}}"
+DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}")}"
 echo '{"action":"notify","sound":"success","vibro":true,"text":"Test","subtext":""}' \
   | nc -U "${DIR%/}/claude-flipper-bridge.sock"
 ```
@@ -113,9 +113,10 @@ identically by `plugin/scripts/_runtime.sh`, `plugin/scripts/_runtime.py` and
 `bridge/config.py` (keep the three in sync):
 
 1. `$FLIPPER_BRIDGE_RUNTIME_DIR` if set (explicit override)
-2. `$XDG_RUNTIME_DIR` if it exists — Linux, `/run/user/<uid>`, mode 700
-3. `$TMPDIR` — macOS, `/var/folders/…/T`, mode 700
-4. `/tmp` — last-resort fallback
+2. `getconf DARWIN_USER_TEMP_DIR` — macOS, `/var/folders/…/T`, mode 700
+   (not `$TMPDIR`, which sandboxed shells override)
+3. `$XDG_RUNTIME_DIR` if it exists — Linux, `/run/user/<uid>`, mode 700
+4. `$TMPDIR`, then `/tmp` — last-resort fallbacks
 
 They are **not** in the shared `/tmp`: the socket drives permission decisions
 and keystroke targeting, so a world-writable path would let any local process
@@ -136,7 +137,7 @@ Outside that directory:
 
 To inspect bridge activity:
 ```bash
-DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}}"
+DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}")}"
 tail -f "${DIR%/}/claude-flipper-bridge.log"
 ```
 

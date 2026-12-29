@@ -598,18 +598,20 @@ class Daemon:
         await self._dictation.discover()
         await self.ipc.start()
 
-        if await self.serial.connect():
-            self.serial._read_task = asyncio.create_task(self.serial.read_loop())
-            self.serial._ping_task = asyncio.create_task(self.serial.ping_loop())
-            await self._send_initial_state()
-
-        asyncio.create_task(self.serial.reconnect_loop())
-        asyncio.create_task(self._dictation_sync_loop())
-
-        log.info("=" * 60)
-        log.info("Bridge daemon started")
-        log.info("=" * 60)
+        # Startup is inside the try as well: a session can end while the first
+        # connect is still running, and the cleanup below must happen then too.
         try:
+            if await self.serial.connect():
+                self.serial._read_task = asyncio.create_task(self.serial.read_loop())
+                self.serial._ping_task = asyncio.create_task(self.serial.ping_loop())
+                await self._send_initial_state()
+
+            asyncio.create_task(self.serial.reconnect_loop())
+            asyncio.create_task(self._dictation_sync_loop())
+
+            log.info("=" * 60)
+            log.info("Bridge daemon started")
+            log.info("=" * 60)
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             pass
