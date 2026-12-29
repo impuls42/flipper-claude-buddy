@@ -5,6 +5,7 @@
 #include <string.h>
 #include <furi_hal_usb.h>
 #include <furi_hal_usb_cdc.h>
+#include <cli/cli_vcp.h>
 
 #define CDC_CH       0
 #define RX_FLAG_DATA (1u << 0)
@@ -15,7 +16,6 @@ typedef struct {
     FuriThread*        rx_thread;
     TransportRxCallback callback;
     void*              callback_ctx;
-    FuriHalUsbInterface* usb_mode_prev;
     FuriMutex*         tx_mutex;
     bool               running;
     char               rx_buf[PROTOCOL_MAX_MSG_LEN];
@@ -70,7 +70,6 @@ static void usb_start(Transport* t, TransportRxCallback cb, void* ctx) {
     ut->running      = true;
     ut->rx_pos       = 0;
 
-    ut->usb_mode_prev = furi_hal_usb_get_config();
     furi_hal_usb_unlock();
     furi_check(furi_hal_usb_set_config(&usb_cdc_single, NULL));
 
@@ -94,14 +93,15 @@ static void usb_stop(Transport* t) {
 
     furi_hal_cdc_set_callbacks(CDC_CH, NULL, NULL);
     furi_hal_usb_unlock();
-    furi_hal_usb_disable();
-    furi_delay_ms(250);
-    furi_hal_usb_enable();
-    furi_delay_ms(250);
-    if(ut->usb_mode_prev) {
-        furi_hal_usb_set_config(ut->usb_mode_prev, NULL);
-        furi_delay_ms(250);
-    }
+
+    /* We borrowed CDC channel 0 from the firmware CLI, which reinstalls its
+     * callbacks only on a disable -> enable cycle.  Without this the CLI (and
+     * qFlipper) stays dead until a reboot.  The cycle also re-enumerates USB,
+     * so the host bridge sees the disconnect. */
+    CliVcp* cli_vcp = furi_record_open(RECORD_CLI_VCP);
+    cli_vcp_disable(cli_vcp);
+    cli_vcp_enable(cli_vcp);
+    furi_record_close(RECORD_CLI_VCP);
 }
 
 static void usb_send(Transport* t, const char* data, int len) {
