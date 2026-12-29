@@ -23,6 +23,7 @@
 #include <furi_hal_rtc.h>
 #include <datetime/datetime.h>
 #include <gui/gui.h>
+#include <input/input.h>
 #include <notification/notification_messages.h>
 
 #include "transport.h"
@@ -58,6 +59,10 @@ static Transport* transport_ble_alloc(void* app_ctx) {
 
 #define SERIAL_QUEUE_SIZE 8
 
+/* How long the backlight stays on after a button press or an alert.  Applies
+ * only while the app runs; the system-wide setting is left alone. */
+#define BACKLIGHT_HOLD_MS (2 * 60 * 1000)
+
 enum {
     CustomEventSerialMsg      = 100,
     // UI_CUSTOM_EVENT_TRANSITION = 101 is defined in ui.h
@@ -65,6 +70,8 @@ enum {
     CustomEventNusTick        = 103, // forward-declared below, see nus_tick_cb
     CustomEventNusReadvertise = 104, // rebuild BLE transport to pick up new adv name
     CustomEventBtLinkDown     = 105, // bridge-mode BT link dropped (bridge died)
+    CustomEventBacklightHold  = 106, // a button was pressed
+    CustomEventBacklightAuto  = 107, // hold time is over
 };
 
 typedef struct {
@@ -73,6 +80,10 @@ typedef struct {
     NotificationApp* notifications;
     FuriMessageQueue* serial_queue;
     FuriTimer* usb_poll_timer; // non-NULL only in USB mode; polls for cable removal
+    FuriPubSub* input_events;
+    FuriPubSubSubscription* input_sub;
+    FuriTimer* backlight_timer;
+    bool backlight_held; // GUI thread only
     bool hello_sent;
     bool muted;      // suppress all sounds (toggled by long-press Down)
     bool is_working;    // blue LED active — alerts should flash cyan then return to blue
@@ -103,6 +114,38 @@ static void app_notify(App* app, SoundType snd) {
     if(!app || !app->notifications) return;
     if(!app->muted) notify_play(app->notifications, snd,
         app->is_working ? LedStateWorking : LedStateOff);
+}
+
+/* ── Backlight ────────────────────────────────────────────────── */
+
+/* GUI thread only.  The firmware's "enforce" lock outlives the app, so every
+ * hold must be followed by a release (timer or app exit). */
+static void backlight_hold(App* app) {
+    if(!app->backlight_held) {
+        app->backlight_held = true;
+        notification_message(app->notifications, &sequence_display_backlight_enforce_on);
+    }
+    furi_timer_start(app->backlight_timer, furi_ms_to_ticks(BACKLIGHT_HOLD_MS));
+}
+
+static void backlight_release(App* app) {
+    if(!app->backlight_held) return;
+    app->backlight_held = false;
+    notification_message(app->notifications, &sequence_display_backlight_enforce_auto);
+}
+
+/* Timer thread */
+static void backlight_timer_cb(void* context) {
+    App* app = context;
+    view_dispatcher_send_custom_event(app->ui->view_dispatcher, CustomEventBacklightAuto);
+}
+
+/* Input service thread */
+static void backlight_input_cb(const void* value, void* context) {
+    const InputEvent* event = value;
+    App* app = context;
+    if(event->type != InputTypePress) return;
+    view_dispatcher_send_custom_event(app->ui->view_dispatcher, CustomEventBacklightHold);
 }
 
 /* ── Transport auto-detection ─────────────────────────────────── */
@@ -379,6 +422,7 @@ static void process_message(App* app, ProtocolMessage* msg) {
 
         if(!app->muted) notify_play(app->notifications, snd,
             app->is_working ? LedStateWorking : LedStateOff);
+        if(snd == SoundError && !app->muted) backlight_hold(app);
 
         if(snd == SoundVoiceStart || snd == SoundVoiceStartLed) {
             app->dictating = true;
@@ -454,12 +498,15 @@ static void process_message(App* app, ProtocolMessage* msg) {
                 &app->nus_state, &app->nus_stats,
                 msg->hb_total, msg->hb_running, msg->hb_waiting,
                 /* has_prompt */ true, msg->text, 0);
+            /* The prompt repeats on every heartbeat; light up only once. */
+            if(strcmp(app->last_perm_id, msg->perm_id) != 0) backlight_hold(app);
             /* Remember the prompt id for echo-back on the decision. */
             if(msg->perm_id[0]) {
                 strlcpy(app->last_perm_id, msg->perm_id, sizeof(app->last_perm_id));
             }
         } else {
             notify_play(app->notifications, SoundPerm, LedStateOff);
+            backlight_hold(app);
         }
         /* No "always" toggle: a standing rule should not be granted from 21
          * characters of detail.  The hook and bridge ignore it as well. */
@@ -606,6 +653,15 @@ static bool on_custom_event(void* context, uint32_t event) {
         while(furi_message_queue_get(app->serial_queue, &app->process_msg_buf, 0) == FuriStatusOk) {
             process_message(app, &app->process_msg_buf);
         }
+        return true;
+    }
+    if(event == CustomEventBacklightHold) {
+        backlight_hold(app);
+        return true;
+    }
+    if(event == CustomEventBacklightAuto) {
+        /* A press may have restarted the timer after this event was queued. */
+        if(!furi_timer_is_running(app->backlight_timer)) backlight_release(app);
         return true;
     }
     if(event == CustomEventNusTick) {
@@ -921,6 +977,11 @@ int32_t claude_buddy_app(void* p) {
         furi_timer_start(app->usb_poll_timer, 5000);
     }
 
+    app->backlight_timer = furi_timer_alloc(backlight_timer_cb, FuriTimerTypeOnce, app);
+    app->input_events = furi_record_open(RECORD_INPUT_EVENTS);
+    app->input_sub = furi_pubsub_subscribe(app->input_events, backlight_input_cb, app);
+    backlight_hold(app);
+
     transport_start(app->transport, on_serial_data, app);
 
     /* Hello + connect sound */
@@ -934,6 +995,11 @@ int32_t claude_buddy_app(void* p) {
     ui_run(app->ui);
 
     /* Cleanup */
+    furi_pubsub_unsubscribe(app->input_events, app->input_sub);
+    furi_record_close(RECORD_INPUT_EVENTS);
+    furi_timer_stop(app->backlight_timer);
+    furi_timer_free(app->backlight_timer);
+    backlight_release(app);
     notify_play(app->notifications, SoundDisconnect, LedStateOff);
     furi_delay_ms(500);
 
