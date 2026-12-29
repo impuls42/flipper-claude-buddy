@@ -13,14 +13,14 @@ The bridge listens on a Unix socket in the **per-user runtime directory**
 first — every example below starts with this line:
 
 ```bash
-DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}}"
+DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}")}"
 SOCK="${FLIPPER_BRIDGE_SOCKET:-${DIR%/}/claude-flipper-bridge.sock}"
 ```
 
 ## Notify (sound + vibration + two-line text)
 
 ```bash
-DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}}"
+DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}")}"
 SOCK="${FLIPPER_BRIDGE_SOCKET:-${DIR%/}/claude-flipper-bridge.sock}"
 echo '{"action":"notify","sound":"SOUND","vibro":VIBRO,"text":"TITLE","subtext":"SUBTITLE"}' \
   | nc -U "$SOCK"
@@ -53,7 +53,7 @@ echo '{"action":"notify","sound":"SOUND","vibro":VIBRO,"text":"TITLE","subtext":
 
 Task completed:
 ```bash
-DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}}"
+DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}")}"
 SOCK="${FLIPPER_BRIDGE_SOCKET:-${DIR%/}/claude-flipper-bridge.sock}"
 echo '{"action":"notify","sound":"success","vibro":true,"text":"Done","subtext":"Tests passed"}' \
   | nc -U "$SOCK"
@@ -61,7 +61,7 @@ echo '{"action":"notify","sound":"success","vibro":true,"text":"Done","subtext":
 
 Error occurred:
 ```bash
-DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}}"
+DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}")}"
 SOCK="${FLIPPER_BRIDGE_SOCKET:-${DIR%/}/claude-flipper-bridge.sock}"
 echo '{"action":"notify","sound":"error","vibro":true,"text":"Build failed","subtext":""}' \
   | nc -U "$SOCK"
@@ -69,7 +69,7 @@ echo '{"action":"notify","sound":"error","vibro":true,"text":"Build failed","sub
 
 Silent status update:
 ```bash
-DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}}"
+DIR="${FLIPPER_BRIDGE_RUNTIME_DIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}")}"
 SOCK="${FLIPPER_BRIDGE_SOCKET:-${DIR%/}/claude-flipper-bridge.sock}"
 echo '{"action":"notify","sound":"alert","vibro":false,"text":"Thinking...","subtext":""}' \
   | nc -U "$SOCK"

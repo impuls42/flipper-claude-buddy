@@ -8,18 +8,28 @@ answer permission requests on the user's behalf) or forge the pidfile.
 """
 
 import os
+import sys
 
 
 def runtime_dir() -> str:
     explicit = os.environ.get("FLIPPER_BRIDGE_RUNTIME_DIR", "")
     if explicit:
         return explicit.rstrip("/")
+    if sys.platform == "darwin":
+        # DARWIN_USER_TEMP_DIR (/var/folders/../T, mode 700). Asked from the
+        # system, not $TMPDIR, which sandboxed shells override.
+        try:
+            d = os.confstr(65537)
+        except (OSError, ValueError):
+            d = None
+        if d and os.path.isdir(d):
+            return d.rstrip("/")
     xdg = os.environ.get("XDG_RUNTIME_DIR", "")
     if xdg and os.path.isdir(xdg):
         return xdg.rstrip("/")  # Linux: /run/user/<uid>, mode 700
     tmp = os.environ.get("TMPDIR", "")
     if tmp:
-        return tmp.rstrip("/")  # macOS: /var/folders/../T, mode 700
+        return tmp.rstrip("/")
     return "/tmp"
 
 

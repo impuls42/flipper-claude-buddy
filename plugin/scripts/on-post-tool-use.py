@@ -72,7 +72,8 @@ def main():
     # Also flag the stop hook to skip "Turn complete" for this turn.
     if tool_name == "Bash":
         cmd = hook_input.get("tool_input", {}).get("command", "")
-        if SOCKET_PATH in cmd:
+        # The skill builds the path from a variable, so match the file name.
+        if os.path.basename(SOCKET_PATH) in cmd:
             try:
                 open(SKIP_STOP_FLAG, "w").close()
             except Exception:

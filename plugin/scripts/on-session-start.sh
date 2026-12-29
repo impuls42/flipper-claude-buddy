@@ -68,6 +68,9 @@ elif [ -f "$BT_NAME_CACHE" ]; then
     export FLIPPER_BT_NAME="$(cat "$BT_NAME_CACHE")"
 fi
 
+# Bridge and hooks must agree on where the socket lives
+export FLIPPER_BRIDGE_RUNTIME_DIR="$FLIPPER_RUNTIME_DIR"
+
 # Pass PLUGIN_DATA to bridge so it can write the BT name cache after hello
 export FLIPPER_PLUGIN_DATA="$PLUGIN_DATA"
 
@@ -159,7 +162,7 @@ python3 "$PLUGIN_ROOT/scripts/session-target.py" register_target "$SOCKET" >/dev
 mkdir -p "$SESSIONS_DIR"
 # Prune markers left behind by sessions that crashed without running their
 # SessionEnd hook; without this a single crash would pin the bridge alive.
-find "$SESSIONS_DIR" -type f -mmin +1440 -delete 2>/dev/null || true
+find "$SESSIONS_DIR" -type f -mmin +10080 -delete 2>/dev/null || true
 touch "$SESSIONS_DIR/$SESSION_ID"
 
 PROJECT_DIR="$(pwd)"

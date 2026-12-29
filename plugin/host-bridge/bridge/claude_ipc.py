@@ -17,6 +17,7 @@ class ClaudeIPC:
     def __init__(self):
         self._server: asyncio.Server | None = None
         self._on_action = None
+        self._socket_id = None  # (st_dev, st_ino) of the socket we created
 
     def on_action(self, callback):
         self._on_action = callback
@@ -30,7 +31,16 @@ class ClaudeIPC:
         # Owner-only: the socket drives permission decisions and keystroke
         # targeting, so no other local user may write to it.
         os.chmod(config.SOCKET_PATH, 0o600)
+        self._socket_id = self._stat_socket()
         log.info("IPC listening on %s", config.SOCKET_PATH)
+
+    @staticmethod
+    def _stat_socket():
+        try:
+            st = os.stat(config.SOCKET_PATH)
+        except OSError:
+            return None
+        return st.st_dev, st.st_ino
 
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -66,5 +76,6 @@ class ClaudeIPC:
         if self._server:
             self._server.close()
             await self._server.wait_closed()
-        if os.path.exists(config.SOCKET_PATH):
+        # A replacement bridge may already be listening on the same path.
+        if self._socket_id and self._stat_socket() == self._socket_id:
             os.unlink(config.SOCKET_PATH)

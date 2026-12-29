@@ -6,12 +6,17 @@
 # answer permission requests on the user's behalf) or forge the pidfile.
 
 flipper_runtime_dir() {
+    local d
     if [ -n "${FLIPPER_BRIDGE_RUNTIME_DIR:-}" ]; then
         printf '%s' "${FLIPPER_BRIDGE_RUNTIME_DIR%/}"
+    elif d="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)" && [ -d "$d" ]; then
+        printf '%s' "${d%/}"                 # macOS: /var/folders/../T, mode 700.
+        # Asked from the system, not $TMPDIR: sandboxed shells override TMPDIR
+        # and would look for the socket in a different directory.
     elif [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "${XDG_RUNTIME_DIR}" ]; then
         printf '%s' "${XDG_RUNTIME_DIR%/}"   # Linux: /run/user/<uid>, mode 700
     elif [ -n "${TMPDIR:-}" ]; then
-        printf '%s' "${TMPDIR%/}"            # macOS: /var/folders/../T, mode 700
+        printf '%s' "${TMPDIR%/}"
     else
         printf '%s' "/tmp"
     fi
