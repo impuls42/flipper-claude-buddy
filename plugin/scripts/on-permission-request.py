@@ -8,16 +8,16 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _runtime import SOCKET_PATH  # noqa: E402
-from screen import permission  # noqa: E402
+from screen import DETAIL_MAX, STARTED, call_key, permission  # noqa: E402
+
 TIMEOUT = 60  # seconds to wait for user decision on Flipper
 
 
-def send_to_bridge(tool: str, detail: str) -> dict:
+def send_to_bridge(request: dict) -> dict:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(TIMEOUT)
     s.connect(SOCKET_PATH)
-    msg = json.dumps({"action": "permission_request", "tool": tool, "detail": detail})
-    s.sendall(msg.encode())
+    s.sendall(json.dumps({"action": "permission_request", **request}).encode())
     s.shutdown(socket.SHUT_WR)
     resp = s.recv(4096)
     s.close()
@@ -41,10 +41,14 @@ def main():
         # Needs an answer, not a yes or no.  screen.py shows the question.
         sys.exit(0)
 
-    title, detail = permission(tool_name_raw, tool_input)
+    title, detail, about = permission(tool_name_raw, tool_input)
 
     try:
-        result = send_to_bridge(title, detail)
+        result = send_to_bridge({
+            "tool": title, "detail": detail[:DETAIL_MAX], "length": len(detail), "about": about[:DETAIL_MAX],
+            "key": call_key(hook_input), "session": str(hook_input.get("session_id") or ""),
+            "subagent": bool(hook_input.get("agent_id")), "at": STARTED,
+        })
     except Exception:
         # Bridge error — fall back to normal permission dialog
         sys.exit(1)

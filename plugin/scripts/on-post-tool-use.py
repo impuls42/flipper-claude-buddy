@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _runtime import SOCKET_PATH, SKIP_STOP_FLAG  # noqa: E402
-from screen import send  # noqa: E402
+from screen import call_key, send  # noqa: E402
 
 # Map tool names (or prefixes) to sound names.
 # Evaluated in order — first match wins.
@@ -37,6 +37,7 @@ def main():
         sys.exit(0)
 
     tool_name = hook_input.get("tool_name", "")
+    key = call_key(hook_input)
 
     # Skip notification for Bash commands that write to the Flipper socket directly
     # (e.g. the flipper-notify skill) — they already set their own display.
@@ -49,14 +50,12 @@ def main():
                 open(SKIP_STOP_FLAG, "w").close()
             except Exception:
                 pass
+            send("tool_done", key=key)
             sys.exit(0)
 
-    sound = sound_for_tool(tool_name)
-    if not sound:
-        sys.exit(0)
-
-    # No text: the screen already shows the step (see PreToolUse in hooks.json).
-    send("notify", sound=sound, vibro=False)
+    # Also without a sound: the bridge has to know if this was waiting for an
+    # approval.  No text: the screen already shows the step (see PreToolUse).
+    send("tool_done", key=key, sound=sound_for_tool(tool_name) or "")
     sys.exit(0)
 
 

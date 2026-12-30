@@ -4,7 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
-from bridge import protocol
+from bridge import config, protocol
+from bridge.claude_ipc import ClaudeIPC
 from bridge.daemon import Daemon
 
 PLUGIN = Path(__file__).resolve().parents[2]
@@ -41,14 +42,33 @@ class Texts(unittest.TestCase):
         self.assertEqual(screen.finished("I will wait.", [{"description": "Build the app"}]), ("Still running", "Build the app"))
 
     def test_permission_shows_the_real_command(self):
-        title, detail = screen.permission("Bash", {"command": "rm -rf x", "description": "Tidy up"})
-        self.assertEqual((title, detail), ("Run command", "Tidy up\n$ rm -rf x"))
-        self.assertEqual(sent(protocol.perm_msg(title, detail))["detail"], "Tidy up\n$ rm -rf x")
+        asked = screen.permission("Bash", {"command": "rm -rf x", "description": "Tidy up"})
+        self.assertEqual(sent(protocol.perm_msg(*asked)), {"tool": "Run command", "detail": "$ rm -rf x\n(Tidy up)"})
+
+    def test_a_long_description_does_not_hide_the_command(self):
+        asked = screen.permission("Bash", {"command": "rm -rf ~/work", "description": "Tidy up " * 60})
+        detail = sent(protocol.perm_msg(*asked))["detail"]
+        self.assertTrue(detail.startswith("$ rm -rf ~/work\n(Tidy up ")); self.assertLessEqual(len(detail), protocol.BODY_MAX)
+
+    def test_permission_never_shows_a_different_command(self):
+        for command, shown in (("rm -rf build\u5907\u4efd", "$ rm -rf build??"), ("rm -rf c\u0430che", "$ rm -rf c?che"),   # Cyrillic a
+                               ("echo a\u200bb\u2014c", "$ echo a?b?c"), ("a\x1bb\r\nc\td", "$ a?b\nc d")):
+            with self.subTest(command=command):
+                self.assertEqual(sent(protocol.perm_msg(*screen.permission("Bash", {"command": command})))["detail"], shown)
+
+    def test_a_plan_is_prose(self):
+        asked = screen.permission("ExitPlanMode", {"plan": "# \u041f\u043b\u0430\u043d\n1. One\n2. Two"})
+        self.assertEqual(sent(protocol.perm_msg(*asked))["detail"], "Plan: One; Two")
 
     def test_a_cut_permission_says_so(self):
         detail = sent(protocol.perm_msg("Run command", "echo " + "a b " * 200))["detail"]
         self.assertRegex(detail, r"\.\.\. \[\+\d+ more\]$")
         self.assertLessEqual(len(detail), protocol.BODY_MAX)
+        # The hook sends only the beginning of a very long one
+        for part, length in (("x" * 2000, 20000), ("x" + " " * 1999, 20000)):
+            detail = sent(protocol.perm_msg("Run command", part, "", length))["detail"]
+            kept, more = detail.split("... [+"); self.assertGreaterEqual(int(more.split()[0]) + 2000, length)
+            self.assertLessEqual(len(detail), protocol.BODY_MAX)
 
     def test_text_is_what_the_font_can_show(self):
         text = protocol.flipper_text("“Готово” — naïve → 🎉 done\tnow", 99)
@@ -93,9 +113,10 @@ class Order(unittest.IsolatedAsyncioTestCase):
         await self.do("notify", text="Subagent done", session="A", at=3.0)
         self.assertEqual(self.d.serial.shown(), [("notify", "Subagent done"), ("notify", "Done")])
 
-    async def ask(self):
-        task = asyncio.create_task(self.do("permission_request", tool="Run command", detail="ls"))
-        while not self.d._perm_future: await asyncio.sleep(0)
+    async def ask(self, **kw):
+        kw = {"session": "A", "key": "call-1", "at": 5.0, "about": "List files", **kw}
+        task = asyncio.create_task(self.do("permission_request", tool="Run command", detail="ls", **kw))
+        while not self.d._perm_pending(): await asyncio.sleep(0)
         return task
 
     async def test_steps_do_not_cover_a_permission_request(self):
@@ -109,14 +130,63 @@ class Order(unittest.IsolatedAsyncioTestCase):
     async def test_answering_on_the_mac_clears_the_request(self):
         await self.do("display", text="Running", at=1.0)
         task = await self.ask()
-        await self.do("notify", sound="cmd", vibro=False)   # the tool has run: sound only
+        await self.do("tool_done", key="call-1", sound="cmd")
         self.assertEqual((await task)["status"], "ask")
         self.assertEqual(self.d.serial.shown()[-1], ("status", "Running"))
+
+    async def test_an_answered_request_never_stays_on_the_screen(self):
+        # Nothing to go back to: the last text was a failure, and subagents show no steps
+        await self.do("notify", text="Failed", at=1.0)
+        task = await self.ask(subagent=True)
+        await self.do("tool_done", key="call-1")            # a tool without a sound
+        await task
+        self.assertEqual(self.d.serial.shown()[-1], ("status", "Working"))
+
+    async def test_what_shows_that_a_request_was_answered(self):
+        for what, event, settled in (
+            ("another tool", dict(action="tool_done", key="call-2", sound="cmd"), False),
+            ("a sound", dict(action="notify", sound="alert"), False),
+            ("new prompt", dict(action="display", text="Working on", session="A", prompt=True, at=6.0), True),
+            ("prompt elsewhere", dict(action="display", text="Working on", session="B", prompt=True, at=6.0), False),
+            ("Claude goes on", dict(action="display", text="Claude", session="A", message=True, at=9.0), True),
+            ("its text before the request", dict(action="display", text="Claude", session="A", message=True, at=5.2), False),
+            ("a step", dict(action="display", text="Running", session="A", at=6.0), False),
+            ("end of the turn", dict(action="notify", text="Done", ended="A", at=9.0), True),
+        ):
+            with self.subTest(what):
+                self.setUp(); task = await self.ask(); await self.do(**event); await asyncio.sleep(0.01)
+                self.assertEqual(task.done(), settled)
+                if settled:
+                    self.assertEqual(self.d.serial.shown()[-1][1], event["text"])
+                else:
+                    self.assertNotEqual(self.d.serial.shown()[-1][0], "status")
+                    self.d._perm_future.set_result({"allow": True, "always": False}); await task
+
+    async def test_an_unanswered_request_is_not_shown_as_work(self):
+        real = asyncio.wait_for
+        for how in ("timeout", "other text"):
+            with self.subTest(how):
+                self.setUp(); await self.do("display", text="Running", at=1.0)
+                with mock.patch("bridge.daemon.asyncio.wait_for", lambda f, timeout: real(f, 0.05 if how == "timeout" else 5)):
+                    task = await self.ask()
+                    if how == "other text": await self.do("notify", text="Subagent done", session="A", at=6.0)
+                    await task
+                self.assertEqual(self.d.serial.lines[-1]["d"], {"sound": "alert", "vibro": True, "text": "Approve on the Mac",
+                                                                "sub": "Run command: List files"})
+                await self.do("tool_done", key="call-1", sound="cmd")   # approved there
+                self.assertIn(self.d.serial.shown()[-2], [("status", "Running"), ("status", "Working")])
+
+    async def test_a_turn_that_ends_without_a_text_is_over_too(self):
+        await self.do("display", text="Working on", session="A", at=1.0)
+        await self.do("notify", text="Build failed")        # the notify skill
+        await self.do("turn_ended", ended="A")
+        await self.do("display", text="Claude", session="A", message=True, at=2.0)
+        self.assertEqual(self.d.serial.shown()[-1], ("notify", "Build failed"))
 
     async def test_a_finished_turn_is_not_covered_after_a_request(self):
         await self.do("display", text="Running", at=1.0)
         task = await self.ask()
-        await self.do("notify", text="Done", at=2.0)
+        await self.do("notify", text="Done", ended="A", at=2.0)
         await task
         self.assertEqual(self.d.serial.shown()[-1], ("notify", "Done"))
 
@@ -137,7 +207,7 @@ class HookScripts(unittest.TestCase):
                         continue
                     data = b""
                     while part := c.recv(65536): data += part
-                    got.append(json.loads(data)); c.sendall(b"{}"); c.close()
+                    got.append(json.loads(data)); c.sendall(b'{"status": "ask"}'); c.close()
             t = threading.Thread(target=serve); t.start()
             hook = json.loads((PLUGIN / "hooks/hooks.json").read_text())["hooks"][event][0]["hooks"][0]
             env = {**os.environ, "CLAUDE_PLUGIN_ROOT": str(PLUGIN), "FLIPPER_BRIDGE_RUNTIME_DIR": rt, "PYTHONDONTWRITEBYTECODE": "1"}
@@ -147,6 +217,7 @@ class HookScripts(unittest.TestCase):
             while len(got) < messages and time.time() < end: time.sleep(0.05)
             time.sleep(0.5); done.set(); t.join(); srv.close()
             self.assertEqual((out.returncode, out.stderr), (0, ""), event)
+            self.got = got
             return [(m.get("text"), m.get("subtext")) for m in got], out.stdout
 
     def test_every_event(self):
@@ -158,8 +229,10 @@ class HookScripts(unittest.TestCase):
             ("MessageDisplay", {"delta": "I will **look**.", "index": 0}, [("Claude", "I will look.")]),
             ("MessageDisplay", {"delta": "More.", "index": 1}, []),
             ("PostToolUse", bash, [("", "")]),
+            ("PostToolUse", {"tool_name": "mcp__a__b", "tool_input": {}}, [("", "")]),
             ("PostToolUseFailure", {**bash, "error": "Exit code 2\nno rule"}, [("Failed", "Build it: no rule")]),
             ("Stop", {"last_assistant_message": "It builds."}, [("Done", "It builds.")]),
+            ("StopFailure", {"error": "rate_limit", "last_assistant_message": "API Error: Rate limit reached"}, [("API error", "API Error: Rate limit reached")]),
             ("Interrupt", {"source": "user"}, [("Stopped", "Interrupted by you")]),
             ("Notification", {"notification_type": "idle_prompt", "message": "x"}, [("", "")]),
             ("Notification", {"notification_type": "auth_success", "message": "x"}, []),
@@ -175,9 +248,44 @@ class HookScripts(unittest.TestCase):
             with self.subTest(event=event, payload=payload):
                 self.assertEqual(shown, expected); self.assertEqual(out, "")
 
+    def test_a_tool_result_matches_its_request(self):
+        call = {"session_id": "A", "tool_name": "Bash", "tool_input": {"command": "x" * 30000, "description": "Long"}}
+        self.run_hook("PermissionRequest", call, 1); asked = self.got[0]
+        self.assertEqual((asked["length"], len(asked["detail"]), asked["session"], asked["subagent"]), (30002, 2000, "A", False))
+        for event in ("PostToolUse", "PostToolUseFailure"):
+            self.run_hook(event, call, 1); self.assertEqual(self.got[0]["key"], asked["key"])
+
+    def test_the_end_of_a_turn_is_always_reported(self):
+        for event in ("Stop", "StopFailure", "Interrupt"):
+            self.run_hook(event, {"session_id": "A"}, 1); self.assertEqual(self.got[0]["ended"], "A")
+        real = tempfile.TemporaryDirectory
+        def with_flag(**kw):
+            d = real(**kw); Path(d.name, "claude-flipper-skip-stop.flag").touch(); return d
+        with mock.patch("tempfile.TemporaryDirectory", with_flag):
+            self.run_hook("Stop", {"session_id": "A"}, 1)
+        self.assertEqual((self.got[0]["action"], self.got[0]["ended"]), ("turn_ended", "A"))
+
     def test_a_question_is_not_offered_as_yes_or_no(self):
         shown, out = self.run_hook("PermissionRequest", {"tool_name": "AskUserQuestion", "tool_input": {"questions": []}})
         self.assertEqual((shown, out), ([], ""))
+
+
+class Socket(unittest.IsolatedAsyncioTestCase):
+    async def test_requests_of_any_size_and_client(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as d, mock.patch.object(config, "SOCKET_PATH", d + "/s"):
+            got = []; ipc = ClaudeIPC()
+            async def action(request): got.append(request); return {"status": "ok"}
+            ipc.on_action(action); await ipc.start()
+            try:
+                for size, half_close in ((10, True), (10, False), (200_000, True), (200_000, False)):   # nc does not half-close
+                    r, w = await asyncio.open_unix_connection(d + "/s")
+                    data = json.dumps({"detail": "\u0436" * size}, ensure_ascii=False).encode()
+                    for i in range(0, len(data), 7001): w.write(data[i:i + 7001]); await w.drain(); await asyncio.sleep(0)
+                    if half_close: w.write_eof()
+                    self.assertEqual(json.loads(await asyncio.wait_for(r.read(), 3)), {"status": "ok"}); w.close()
+                    self.assertEqual(len(got.pop()["detail"]), size)
+            finally:
+                await ipc.stop()
 
 
 if __name__ == "__main__":

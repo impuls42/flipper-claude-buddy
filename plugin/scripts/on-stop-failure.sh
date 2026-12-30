@@ -10,7 +10,6 @@ if [ ! -S "$SOCKET" ]; then
     exit 0
 fi
 
-echo '{"action":"notify","sound":"error","vibro":true,"text":"Claude","subtext":"API Error"}' \
-    | nc -U "$SOCKET" 2>/dev/null &
+python3 "$SCRIPT_DIR/screen.py" stop-failure >/dev/null 2>&1 || true
 
 exit 0

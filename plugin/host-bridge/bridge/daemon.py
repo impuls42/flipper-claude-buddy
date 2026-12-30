@@ -27,6 +27,9 @@ class Daemon:
         self._dictating = False
         self._claude_connected = False
         self._perm_future: asyncio.Future | None = None
+        # The approval request on the screen: the question itself while _perm_future
+        # is pending, then the note to answer on the Mac if the Flipper did not.
+        self._perm: dict | None = None
         self._menu_sent = False
         self._shown_at = 0.0  # when the event on the screen happened
         self._working_text: tuple[str, str] | None = None  # shown again after a permission request
@@ -199,20 +202,25 @@ class Daemon:
         if action == "notify":
             if request.get("session") in self._ended_sessions:
                 return {"status": "outdated"}  # keep Claude's answer on the screen
-            if request.get("text"):
-                self._working_text = None
-            if request.get("ended"):
-                self._ended_sessions.add(str(request["ended"]))
-            if self._perm_future and not self._perm_future.done():
-                log.info("Dismissing pending permission (deferring to Claude)")
-                self._perm_future.set_result({"ask": True})
-            sound = request.get("sound", "alert")
-            vibro = request.get("vibro", True)
-            text = request.get("text", "")
-            subtext = request.get("subtext", "")
+            text, subtext = request.get("text", ""), request.get("subtext", "")
             if text and self._outdated(request):
                 text = subtext = ""  # still make the sound
-            await self.serial.send(protocol.notify_msg(sound, vibro, text, subtext))
+            ended = str(request.get("ended") or "")
+            if ended:
+                self._ended_sessions.add(ended)
+            settled = self._is_request(key=request.get("key"), ended=ended)
+            if text:
+                self._working_text = None
+            if settled:
+                await self._settle(shown=bool(text))
+            elif text:
+                if self._perm_pending():
+                    log.info("Dismissing pending permission (deferring to Claude)")
+                    self._perm_future.set_result({"ask": True})
+                else:
+                    self._perm = None  # this text replaces the note
+            await self.serial.send(protocol.notify_msg(
+                request.get("sound", "alert"), request.get("vibro", True), text, subtext))
             return {"status": "ok"}
 
         elif action == "display":
@@ -226,9 +234,27 @@ class Daemon:
             self._ended_sessions.discard(session)
             text, sub = request.get("text", ""), request.get("subtext", "")
             self._working_text = (text, sub)
-            if self._perm_future and not self._perm_future.done():
+            if self._is_request(prompt=session if request.get("prompt") else "",
+                                message=session if request.get("message") else "", at=request.get("at")):
+                await self._settle(shown=True)
+            if self._perm_pending():
                 return {"status": "held"}  # do not cover the question
+            self._perm = None
             await self.serial.send(protocol.status_msg(text, sub))
+            return {"status": "ok"}
+
+        elif action == "tool_done":
+            if self._is_request(key=request.get("key")):
+                await self._settle()
+            if request.get("sound"):
+                await self.serial.send(protocol.notify_msg(request["sound"], False))
+            return {"status": "ok"}
+
+        elif action == "turn_ended":
+            ended = str(request.get("ended") or "")
+            self._ended_sessions.add(ended)
+            if self._is_request(ended=ended):
+                await self._settle()
             return {"status": "ok"}
 
         elif action == "claude_connect":
@@ -266,7 +292,7 @@ class Daemon:
             detail = request.get("detail", "")
             log.info("Permission request: %s", tool)
 
-            if self._perm_future and not self._perm_future.done():
+            if self._perm_pending():
                 log.info("Permission busy, rejecting")
                 return {"status": "busy", "allowed": False}
 
@@ -274,20 +300,26 @@ class Daemon:
                 log.info("No Flipper, falling back")
                 return {"status": "no_flipper", "allowed": None}
 
-            self._perm_future = asyncio.get_running_loop().create_future()
-            await self.serial.send(protocol.perm_msg(tool, detail))
+            future = self._perm_future = asyncio.get_running_loop().create_future()
+            self._perm = {k: request.get(k) for k in ("tool", "about", "key", "session", "subagent", "at")}
+            await self.serial.send(protocol.perm_msg(
+                tool, detail, request.get("about") or "", request.get("length") or 0))
 
             if not self.serial.connected:
                 log.info("Send failed, no Flipper")
-                self._perm_future = None
+                self._perm_future = self._perm = None
                 return {"status": "no_flipper"}
 
+            result: dict | None = None
             try:
                 log.info("Waiting for Flipper response (60s timeout)")
-                result = await asyncio.wait_for(self._perm_future, timeout=60.0)
+                result = await asyncio.wait_for(future, timeout=60.0)
                 if result is None:
                     log.info("Permission cancelled (Flipper reset)")
                     return {"status": "no_flipper"}
+                if "settled" in result:
+                    log.info("Permission settled on the Mac")
+                    return {"status": "ask"}
                 if result.get("ask"):
                     log.info("Permission dismissed — deferring to Claude")
                     return {"status": "ask"}
@@ -301,12 +333,63 @@ class Daemon:
                 log.info("Permission timed out")
                 return {"status": "timeout"}
             finally:
-                self._perm_future = None
-                # Also takes the question off the screen if it was answered elsewhere
-                if self._working_text:
-                    await self.serial.send(protocol.status_msg(*self._working_text))
+                if self._perm_future is future:  # else the next request is already on the screen
+                    self._perm_future = None
+                    await self._leave_request(result or {})
 
         return {"status": "unknown_action"}
+
+    # ── Approval requests ──────────────────────────────────────────
+
+    def _perm_pending(self) -> bool:
+        return self._perm_future is not None and not self._perm_future.done()
+
+    def _is_request(self, key=None, ended="", prompt="", message="", at=None) -> bool:
+        """Whether an event shows that the current request was answered on the Mac.
+        Claude Code does not tell: the hook just keeps waiting."""
+        perm = self._perm
+        if not perm:
+            return False
+        if key and key == perm["key"]:      # its tool has run
+            return True
+        session = perm["session"]
+        if not session:
+            return False
+        if prompt == session:
+            return True
+        if perm["subagent"]:                # goes on without the main conversation
+            return False
+        if ended == session:
+            return True
+        # Claude writes nothing new before the answer.  What it wrote just before
+        # the request may arrive a little late.
+        return message == session and isinstance(at, (int, float)) and at > (perm["at"] or 0) + 1
+
+    async def _settle(self, shown: bool = False) -> None:
+        """The request was answered on the Mac.  shown: a new text follows anyway."""
+        if self._perm_pending():
+            self._perm_future.set_result({"settled": True, "shown": shown})
+            return
+        self._perm = None
+        if not shown:
+            await self._show_working()
+
+    async def _show_working(self) -> None:
+        await self.serial.send(protocol.status_msg(*(self._working_text or ("Working", ""))))
+
+    async def _leave_request(self, result: dict) -> None:
+        """Take the question off the screen, whoever answered it."""
+        if "allow" in result:               # the app has left the question itself
+            self._perm = None
+            if self._working_text:
+                await self._show_working()
+        elif "settled" in result:
+            self._perm = None
+            if not result["shown"]:
+                await self._show_working()
+        elif self._perm:                    # still waiting, but not for the Flipper any more
+            what = ": ".join(x for x in (self._perm["tool"], self._perm["about"]) if x)
+            await self.serial.send(protocol.notify_msg("alert", True, "Approve on the Mac", what))
 
     def _outdated(self, request: dict) -> bool:
         """Some hooks run in the background and may arrive after a later event."""

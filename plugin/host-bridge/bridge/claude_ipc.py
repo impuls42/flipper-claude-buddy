@@ -12,6 +12,8 @@ from . import config
 
 log = logging.getLogger(__name__)
 
+MAX_REQUEST = 1024 * 1024
+
 
 class ClaudeIPC:
     def __init__(self):
@@ -42,15 +44,28 @@ class ClaudeIPC:
             return None
         return st.st_dev, st.st_ino
 
+    @staticmethod
+    async def _read_request(reader: asyncio.StreamReader) -> dict | None:
+        """A larger request arrives in pieces.  Not every client closes its side
+        after sending (nc does not), so it ends where the JSON is complete."""
+        data = b""
+        while piece := await reader.read(65536):
+            data += piece
+            if len(data) > MAX_REQUEST:
+                raise ValueError("request too large")
+            try:
+                return json.loads(data)
+            except ValueError:
+                pass
+        return json.loads(data) if data.strip() else None
+
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ):
         try:
-            data = await asyncio.wait_for(reader.read(65536), timeout=10.0)
-            if not data:
+            request = await asyncio.wait_for(self._read_request(reader), timeout=10.0)
+            if request is None:
                 return
-
-            request = json.loads(data.decode().strip())
 
             if self._on_action:
                 response = await self._on_action(request)

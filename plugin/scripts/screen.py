@@ -2,11 +2,12 @@
 """What the Flipper shows: turns hook payloads into a short title and a body.
 
 Imported by the Python hooks, and run as a command by hooks.json and the shell
-hooks:  screen.py prompt|step|message|stop|interrupt|task|start < payload
+hooks:  screen.py prompt|step|message|stop|stop-failure|ended|interrupt|task|start < payload
 The bridge converts the text to what the Flipper's font can show and cuts it to
 length, so nothing here needs to count characters precisely.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -18,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _runtime import SKIP_STOP_FLAG, SOCKET_PATH  # noqa: E402
 
 BODY_MAX = 400
+DETAIL_MAX = 2000  # of an approval; the bridge is told the full length
 STARTED = time.time()  # events are ordered by when their hook began
 
 
@@ -131,22 +133,26 @@ def step(tool: str, data: dict) -> tuple[str, str] | None:
     return None
 
 
-def permission(tool: str, data: dict) -> tuple[str, str]:
-    """What is about to be allowed.  Shows the real command or target, not only
+def call_key(data: dict) -> str:
+    """The same for a tool call's approval request and its result."""
+    call = [data.get("session_id"), data.get("tool_name"), data.get("tool_input")]
+    return hashlib.sha256(json.dumps(call, sort_keys=True).encode()).hexdigest()
+
+
+def permission(tool: str, data: dict) -> tuple[str, str, str]:
+    """What is about to be allowed: a title, the exact command or target, and
     how Claude describes it."""
-    described = first(data, "description")
     if tool == "Bash":
-        command = str(data.get("command") or "").strip()
-        return "Run command", "\n".join(p for p in (described, f"$ {command}") if p)
+        return "Run command", "$ " + str(data.get("command") or "").strip(), first(data, "description")
     if tool in ("Edit", "MultiEdit", "Write", "NotebookEdit", "Read"):
-        return f"{tool} file", str(data.get("file_path") or data.get("notebook_path") or "")
+        return f"{tool} file", str(data.get("file_path") or data.get("notebook_path") or ""), ""
     if tool == "ExitPlanMode":
-        return "Start this plan?", plain(data.get("plan"))
+        return "Start this plan?", "", plain(data.get("plan"))
     if tool in ("WebFetch", "WebSearch"):
-        return tool, first(data, "url", "query")
+        return tool, str(data.get("url") or data.get("query") or ""), ""
     name = re.sub(r"[_-]+", " ", tool.split("__")[-1]).strip() if tool.startswith("mcp__") else tool
     values = "; ".join(f"{k}: {v if isinstance(v, str) else json.dumps(v)}" for k, v in data.items())
-    return name[:1].upper() + name[1:], values
+    return name[:1].upper() + name[1:], values, ""
 
 
 def failure(tool: str, data: dict, error: str) -> tuple[str, str]:
@@ -199,13 +205,17 @@ def main() -> None:
         send("notify", "Task done", first(data, "task_subject", "task_description"), sound="success", vibro=True)
     elif event == "prompt":
         prompt = plain(data.get("prompt"))
-        send("display", "Working on" if prompt else "Working", prompt, session=session)
+        send("display", "Working on" if prompt else "Working", prompt, session=session, prompt=True)
     elif event == "stop":
         if data.get("interrupted"):
             send("notify", "Interrupted", "", sound="interrupt", vibro=True, ended=session)
         else:
             title, body = finished(str(data.get("last_assistant_message") or ""), data.get("background_tasks"))
             send("notify", title, body, sound="success", vibro=True, ended=session)
+    elif event == "stop-failure":
+        send("notify", "API error", first(data, "last_assistant_message", "error"), sound="error", vibro=True, ended=session)
+    elif event == "ended":  # without a text, because the notify skill has set the screen
+        send("turn_ended", ended=session)
     elif event == "start":
         how = {"startup": "New session", "resume": "Resumed", "clear": "Cleared", "compact": "Compacted"}
         what = how.get(str(data.get("source")), "Connected")

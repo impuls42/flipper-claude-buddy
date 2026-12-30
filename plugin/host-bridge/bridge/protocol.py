@@ -22,6 +22,14 @@ _CYRILLIC = dict(zip(
 ))
 
 
+def exact_text(text: object) -> str:
+    """For approvals: what the font cannot show becomes "?", never a look-alike
+    and never nothing, so that the text cannot pass for a different command."""
+    lines = str(text or "").replace("\r\n", "\n").replace("\t", " ").split("\n")
+    shown = ("".join(ch if ch.isascii() and ch.isprintable() else "?" for ch in line) for line in lines)
+    return "\n".join(line for line in (" ".join(x.split()) for x in shown) if line)
+
+
 def flipper_text(text: object, limit: int, keep_lines: bool = False) -> str:
     """Text as the Flipper can show it: ASCII, tidy, and cut at a word."""
     out = []
@@ -106,13 +114,24 @@ def cmdmap_msg(full_commands: dict[str, str]) -> bytes:
     return encode("cmdmap", full_commands)
 
 
-def perm_msg(tool: str, detail: str = "") -> bytes:
+def perm_msg(tool: str, detail: str = "", about: str = "", length: int = 0) -> bytes:
+    """detail: the exact command or target.  about: Claude's own words on it, shown
+    only after the detail and only if there is room.  length: of the whole detail,
+    if the hook sent just its beginning."""
     d: dict = {"tool": flipper_text(tool, TITLE_MAX)}
-    if detail:
-        shown = flipper_text(detail, BODY_MAX, keep_lines=True)
-        if shown.endswith("...") and len(detail) > BODY_MAX:
-            # Say so: approving something should not rest on a cut-off text.
-            note = f" [+{len(detail) - BODY_MAX} more]"
-            shown = flipper_text(detail, BODY_MAX - len(note), keep_lines=True) + note
+    shown = exact_text(detail)
+    missing = max(0, length - len(detail))
+    if missing or len(shown) > BODY_MAX:
+        # Say so: approving something should not rest on a cut-off text.
+        room = BODY_MAX - len("... [+ more]") - len(str(len(shown) + missing))
+        cut = shown[:room]
+        shown = f"{cut}... [+{missing + len(shown) - len(cut)} more]"
+    elif about:
+        room = BODY_MAX - len(shown) - 3
+        if not shown:
+            shown = flipper_text(about, BODY_MAX)
+        elif room >= 20:
+            shown += f"\n({flipper_text(about, room)})"
+    if shown:
         d["detail"] = shown
     return encode("perm", d)
