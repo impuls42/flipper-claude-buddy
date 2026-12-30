@@ -10,7 +10,7 @@ from . import config, protocol
 from .claude_ipc import ClaudeIPC
 from .serial_conn import SerialConnection
 from .transport import Transport
-from .input import InputBackend, create_backend as create_input_backend
+from .input import HelperInputBackend, InputBackend, create_backend as create_input_backend
 from .voice import DictationBackend, create_backend as create_dictation_backend
 
 log = logging.getLogger(__name__)
@@ -21,7 +21,8 @@ class Daemon:
         self.serial = SerialConnection(transport)
         self.ipc = ClaudeIPC()
         self._dictation: DictationBackend = dictation or create_dictation_backend()
-        self._input: InputBackend = input_backend or create_input_backend()
+        self._own_input: InputBackend = input_backend or create_input_backend()
+        self._helper_input = HelperInputBackend()
         self._dictating = False
         self._claude_connected = False
         self._perm_future: asyncio.Future | None = None
@@ -34,6 +35,19 @@ class Daemon:
         self.serial.on_connect(self._send_initial_state)
         self.ipc.on_action(self._handle_ipc_action)
 
+    @property
+    def _input(self) -> InputBackend:
+        return self._helper_input if self.serial.types_itself else self._own_input
+
+    async def _send_menu(self, commands: list[str]) -> None:
+        if self.serial.types_itself:
+            await self.serial.send(protocol.cmdmap_msg(
+                {label: full for label, full in self._cmd_map.items() if label != full}
+            ))
+        menu_bytes = protocol.menu_msg(commands)
+        log.debug("Sending menu (%d commands, %d bytes)", len(commands), len(menu_bytes))
+        await self.serial.send(menu_bytes)
+
     async def _handle_flipper_msg(self, msg: dict):
         msg_type = msg.get("t", "")
         data = msg.get("d", {})
@@ -42,14 +56,17 @@ class Daemon:
         if msg_type == "hello":
             bt_name = data.get("bt", "")
             log.info("Flipper connected: fw=%s bt=%s", data.get("fw", "?"), bt_name or "?")
-            if bt_name and config.BT_NAME_CACHE:
+            # From now on only the remembered Flipper is accepted over BLE, so
+            # never learn the name from a BLE link: it may be a stranger's.
+            learn = bool(bt_name) and self.serial.is_own_flipper
+            if learn and config.BT_NAME_CACHE:
                 try:
                     with open(config.BT_NAME_CACHE, "w") as f:
                         f.write(bt_name)
                     log.info("Cached BT name: %s", bt_name)
                 except Exception as e:
                     log.warning("Failed to cache BT name: %s", e)
-            if bt_name:
+            if learn:
                 _save_bt_name_to_plugin_config(bt_name)
             # Flipper app just (re)started — cancel any pending permission request
             if self._perm_future and not self._perm_future.done():
@@ -64,9 +81,7 @@ class Daemon:
             # Send command menu
             commands = self._load_commands()
             if commands:
-                menu_bytes = protocol.menu_msg(commands)
-                log.debug("Sending menu (%d commands, %d bytes)", len(commands), len(menu_bytes))
-                await self.serial.send(menu_bytes)
+                await self._send_menu(commands)
             else:
                 log.warning("No commands loaded — menu not sent")
             self._menu_sent = True
@@ -124,7 +139,8 @@ class Daemon:
                     )
                     log.info("Dictation stopped")
                 else:
-                    await self._dictation.start()
+                    if not self.serial.types_itself:  # else the app already did
+                        await self._dictation.start()
                     self._dictating = True
                     # Button already played sound+vibro locally; just start LED blink
                     await self.serial.send(
@@ -152,10 +168,11 @@ class Daemon:
             allowed = data.get("allow", False)
             always = data.get("always", False)
             esc = data.get("esc", False)
-            log.info("Flipper perm_resp: allow=%s always=%s esc=%s future=%s",
+            log.info("Flipper perm_resp: allow=%s always=%s (ignored) esc=%s future=%s",
                      allowed, always, esc, self._perm_future is not None)
             if self._perm_future and not self._perm_future.done():
-                self._perm_future.set_result({"allow": allowed, "always": always})
+                # One-time only; see on-permission-request.py.
+                self._perm_future.set_result({"allow": allowed, "always": False})
             if esc:
                 await self._send_keystroke("escape")
 
@@ -165,9 +182,7 @@ class Daemon:
                 self._menu_sent = True
                 commands = self._load_commands()
                 if commands:
-                    menu_bytes = protocol.menu_msg(commands)
-                    log.debug("Sending menu (%d commands, %d bytes)", len(commands), len(menu_bytes))
-                    await self.serial.send(menu_bytes)
+                    await self._send_menu(commands)
                 if self._claude_connected:
                     await self.serial.send(protocol.state_msg(True))
 
@@ -202,7 +217,7 @@ class Daemon:
             # Refresh commands for the (possibly new) project
             commands = self._load_commands()
             if commands and self.serial.connected:
-                await self.serial.send(protocol.menu_msg(commands))
+                await self._send_menu(commands)
             return {"status": "ok"}
 
         elif action == "claude_disconnect":
@@ -564,7 +579,7 @@ class Daemon:
 
     def _apply_active_target(self) -> None:
         active = next(reversed(self._session_targets.values()), None)
-        self._input.set_target(active)
+        self._own_input.set_target(active)
 
     def _register_target(self, request: dict) -> str | None:
         target = self._normalize_target(request)
@@ -597,18 +612,20 @@ class Daemon:
         await self._dictation.discover()
         await self.ipc.start()
 
-        if await self.serial.connect():
-            self.serial._read_task = asyncio.create_task(self.serial.read_loop())
-            self.serial._ping_task = asyncio.create_task(self.serial.ping_loop())
-            await self._send_initial_state()
-
-        asyncio.create_task(self.serial.reconnect_loop())
-        asyncio.create_task(self._dictation_sync_loop())
-
-        log.info("=" * 60)
-        log.info("Bridge daemon started")
-        log.info("=" * 60)
+        # Startup is inside the try as well: a session can end while the first
+        # connect is still running, and the cleanup below must happen then too.
         try:
+            if await self.serial.connect():
+                self.serial._read_task = asyncio.create_task(self.serial.read_loop())
+                self.serial._ping_task = asyncio.create_task(self.serial.ping_loop())
+                await self._send_initial_state()
+
+            asyncio.create_task(self.serial.reconnect_loop())
+            asyncio.create_task(self._dictation_sync_loop())
+
+            log.info("=" * 60)
+            log.info("Bridge daemon started")
+            log.info("=" * 60)
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             pass

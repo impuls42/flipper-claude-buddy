@@ -24,10 +24,24 @@ class SerialConnection:
     def on_connect(self, callback):
         self._on_connect = callback
 
+    @property
+    def types_itself(self) -> bool:
+        return self._transport.types_itself
+
+    @property
+    def is_own_flipper(self) -> bool:
+        return self._transport.is_own_flipper
+
     # ── Connection ─────────────────────────────────────────────────
 
     async def connect(self) -> bool:
-        ok = await self._transport.connect()
+        try:
+            ok = await self._transport.connect()
+        except Exception as e:
+            # e.g. BlueZ "Operation already in progress" after suspend: letting it
+            # escape kills reconnect_loop and the bridge never retries.
+            log.error("Connect error: %s", e)
+            return False
         if ok:
             self.connected = True
         return ok
@@ -123,7 +137,7 @@ class SerialConnection:
 
             if not self.connected:
                 self._cancel_tasks()
-                log.info("Attempting to reconnect…")
+                log.debug("Attempting to reconnect…")
                 if await self.connect():
                     self._read_task = asyncio.create_task(self.read_loop())
                     self._ping_task = asyncio.create_task(self.ping_loop())

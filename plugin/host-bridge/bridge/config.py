@@ -4,13 +4,62 @@ import os
 import sys
 from pathlib import Path
 
+def _macos_user_dir() -> str:
+    """DARWIN_USER_TEMP_DIR (/var/folders/../T, mode 700), or "" elsewhere.
+
+    Asked from the system, not $TMPDIR, which sandboxed shells override.
+    """
+    if sys.platform != "darwin":
+        return ""
+    try:
+        d = os.confstr(65537)
+    except (OSError, ValueError):
+        return ""
+    return d.rstrip("/") if d and os.path.isdir(d) else ""
+
+
+def _runtime_dir() -> str:
+    """Per-user private directory for runtime files.
+
+    Mirrors plugin/scripts/_runtime.{sh,py} — keep the three in sync.
+    Using a private dir rather than the shared /tmp prevents another local
+    process from squatting the socket path and answering permission
+    requests on the user's behalf.
+    """
+    explicit = os.environ.get("FLIPPER_BRIDGE_RUNTIME_DIR", "")
+    if explicit:
+        return explicit.rstrip("/")
+    macos = _macos_user_dir()
+    if macos:
+        return macos
+    xdg = os.environ.get("XDG_RUNTIME_DIR", "")
+    if xdg and os.path.isdir(xdg):
+        return xdg.rstrip("/")  # Linux: /run/user/<uid>, mode 700
+    tmp = os.environ.get("TMPDIR", "")
+    if tmp:
+        return tmp.rstrip("/")
+    return "/tmp"
+
+
+RUNTIME_DIR = _runtime_dir()
+
 SOCKET_PATH = os.environ.get(
-    "FLIPPER_BRIDGE_SOCKET", "/tmp/claude-flipper-bridge.sock"
+    "FLIPPER_BRIDGE_SOCKET",
+    os.path.join(RUNTIME_DIR, "claude-flipper-bridge.sock"),
 )
+
+# Socket of the optional macOS app that owns the Flipper link and the typing.
+# The app takes no settings from outside, so FLIPPER_BRIDGE_RUNTIME_DIR does not
+# move it.
+HELPER_SOCKET_PATH = os.path.join(_macos_user_dir() or RUNTIME_DIR, "claude-flipper-helper.sock")
 
 SERIAL_BAUD = 115200
 
 SERIAL_PORT = os.environ.get("FLIPPER_SERIAL_PORT", "")
+
+# How long the app has to answer the USB handshake ping before the port is
+# taken for the Flipper CLI and the bridge falls back to BLE.
+USB_HANDSHAKE_TIMEOUT = 2.0
 
 PING_INTERVAL = 5.0
 
@@ -56,6 +105,34 @@ FLIPPER_ADV_UUID = "00003082-0000-1000-8000-00805f9b34fb"
 # does not include service UUIDs (e.g. OS-level advertisement caching).
 BT_DEVICE_NAME   = os.environ.get("FLIPPER_BT_NAME", "Flipper")
 BT_SCAN_TIMEOUT  = float(os.environ.get("FLIPPER_BT_SCAN_TIMEOUT", "10"))
+# The BLE link carries keystrokes and permission decisions, and every Flipper
+# advertises the same service UUID.  Once we know the user's Flipper (name set
+# by the user or cached from a USB hello), accept only that one.  Names can be
+# forged, so this prevents mix-ups and drive-bys, not a targeted attacker;
+# FLIPPER_BT_ADDRESS pins the exact peer (see "BT: found <name> (<addr>)").
+BT_ADDRESS = os.environ.get("FLIPPER_BT_ADDRESS", "").strip()
+# With Claude Buddy closed, the stock firmware offers the same serial service but
+# never answers.  How long to wait for an answer, and how long to leave the
+# Flipper's only BLE connection to others (e.g. its mobile app) after none came.
+BT_ANSWER_TIMEOUT = 10.0
+BT_PAIRING_TIMEOUT = 60.0  # macOS, until the first answer: the PIN has to be typed
+BT_UNANSWERED_PAUSE = 30.0
+
+
+def bt_pet_name(name: str) -> str:
+    """Reduce any form of a Flipper's name to the bare pet name.
+
+    The app reports "Pixelo", BLE advertises "Flipper Pixelo" and macOS may
+    show a cached "flip_Pixelo".  Returns "" for the generic "Flipper".
+    """
+    n = (name or "").strip().lower()
+    for prefix in ("flipper", "flip_"):
+        if n.startswith(prefix):
+            n = n[len(prefix):].strip()
+            break
+    return n
+
+
 BT_WRITE_CHUNK   = 128  # max bytes per BLE write; capped to negotiated MTU-3 at runtime
 
 # Dual CDC mode: Flipper exposes two serial ports.

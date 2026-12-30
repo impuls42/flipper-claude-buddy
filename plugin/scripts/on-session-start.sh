@@ -4,9 +4,8 @@ set -euo pipefail
 # SessionStart hook: ensure bridge is running, then notify Flipper.
 # Adapted for Claude Code plugin: uses CLAUDE_PLUGIN_ROOT and CLAUDE_PLUGIN_DATA.
 
-SOCKET="/tmp/claude-flipper-bridge.sock"
-PIDFILE="/tmp/claude-flipper-bridge.pid"
-LOG="/tmp/claude-flipper-bridge.log"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$SCRIPT_DIR/_runtime.sh"
 
 # Read hook payload from stdin and extract source for display subtext.
 PAYLOAD=$(cat)
@@ -28,6 +27,20 @@ try:
 except Exception:
     print("")
 ' 2>/dev/null)
+
+# Session tracking: one marker file per live session; the bridge stops when the
+# last one is gone (on-session-end.sh).
+#
+# Upstream kept a single integer refcount. That is order-dependent, and on a
+# restart Claude Code fires the new session's SessionStart BEFORE the old
+# session's SessionEnd, whose exit then killed the bridge that had just started.
+# So mark this session first, before anything that takes time: an old session
+# that ends meanwhile must see that someone still needs the bridge.
+SESSION_ID=$(echo "$PAYLOAD" | flipper_session_id)
+flipper_mark_session "$SESSION_ID" || true
+# Prune markers left behind by sessions that crashed without running their
+# SessionEnd hook. Live sessions refresh theirs with every prompt.
+find "$SESSIONS_DIR" -type f -mmin +10080 -delete 2>/dev/null || true
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-.}"
 PLUGIN_DATA="${CLAUDE_PLUGIN_DATA:-/tmp/flipper-claude-buddy}"
@@ -55,6 +68,9 @@ elif [ -f "$BT_NAME_CACHE" ]; then
     export FLIPPER_BT_NAME="$(cat "$BT_NAME_CACHE")"
 fi
 
+# Bridge and hooks must agree on where the socket lives
+export FLIPPER_BRIDGE_RUNTIME_DIR="$FLIPPER_RUNTIME_DIR"
+
 # Pass PLUGIN_DATA to bridge so it can write the BT name cache after hello
 export FLIPPER_PLUGIN_DATA="$PLUGIN_DATA"
 
@@ -78,6 +94,22 @@ if [ ! -S "$SOCKET" ]; then
     # "ble" or "auto" transport: always attempt — BLE cannot be pre-checked from shell
 fi
 
+# Versions up to 0.6 kept their files in /tmp. A bridge started by one of them
+# is invisible to these hooks and would hold on to the Flipper forever.
+OLD_PREFIX="/tmp/claude-flipper-bridge"
+if [ "$FLIPPER_RUNTIME_DIR" != "/tmp" ] && [ -O "$OLD_PREFIX.pid" ]; then
+    LEGACY_PID=$(cat "$OLD_PREFIX.pid" 2>/dev/null || echo "")
+    if [[ "$LEGACY_PID" =~ ^[0-9]+$ ]] && ps -o command= -p "$LEGACY_PID" 2>/dev/null | grep -q -- '-m bridge$'; then
+        echo "[bridge] Stopping bridge $LEGACY_PID from an older version..." >&2
+        kill "$LEGACY_PID" 2>/dev/null || true
+        for i in $(seq 1 30); do
+            kill -0 "$LEGACY_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+    fi
+    rm -f "$OLD_PREFIX.pid" "$OLD_PREFIX.sock" "$OLD_PREFIX.refcount"
+fi
+
 # Clean up stale socket/pid if the bridge process is dead
 if [ -S "$SOCKET" ] && [ -f "$PIDFILE" ]; then
     OLD_PID=$(cat "$PIDFILE" 2>/dev/null || echo "")
@@ -85,19 +117,31 @@ if [ -S "$SOCKET" ] && [ -f "$PIDFILE" ]; then
     if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null && [ "$INSTALLED_HASH" != "$CURRENT_HASH" ]; then
         echo "[bridge] Bridge code changed; restarting daemon $OLD_PID..." >&2
         kill "$OLD_PID" 2>/dev/null || true
-        rm -f "$SOCKET" "$PIDFILE" "/tmp/claude-flipper-bridge.refcount"
+        rm -f "$SOCKET" "$PIDFILE"
         OLD_PID=""
     fi
     if [ -n "$OLD_PID" ] && ! kill -0 "$OLD_PID" 2>/dev/null; then
         echo "[bridge] Cleaning up stale bridge (pid $OLD_PID gone)..." >&2
-        rm -f "$SOCKET" "$PIDFILE" "/tmp/claude-flipper-bridge.refcount"
+        rm -f "$SOCKET" "$PIDFILE"
     fi
 elif [ -S "$SOCKET" ] && [ ! -f "$PIDFILE" ]; then
     # Socket exists but no pidfile — check if anything is listening
-    if ! echo '{}' | nc -U "$SOCKET" -w 1 >/dev/null 2>&1; then
+    if ! echo '{}' | nc -w 1 -U "$SOCKET" >/dev/null 2>&1; then
         echo "[bridge] Cleaning up orphaned socket..." >&2
         rm -f "$SOCKET"
     fi
+fi
+
+# If the optional macOS app is installed (see mac-helper/), it owns the Flipper
+# link and the typing. It quits by itself when no session needs it.
+HELPER_APP="$HOME/Applications/Flipper Bridge.app"
+if [ -d "$HELPER_APP" ] && [ "${FLIPPER_TRANSPORT:-auto}" = "auto" ]; then
+    # Harmless if it is running; -g keeps the current window in front.
+    /usr/bin/open -g "$HELPER_APP" >/dev/null 2>&1 || true
+    for i in $(seq 1 20); do
+        [ -S "$HELPER_SOCKET" ] && break
+        sleep 0.1
+    done
 fi
 
 # Start bridge if not already running
@@ -130,11 +174,6 @@ fi
 # Register the current runner session before Claude connects so input
 # targeting is ready as soon as Flipper events arrive.
 python3 "$PLUGIN_ROOT/scripts/session-target.py" register_target "$SOCKET" >/dev/null 2>&1 || true
-
-# Increment session reference counter
-REFCOUNT_FILE="/tmp/claude-flipper-bridge.refcount"
-COUNT=$(cat "$REFCOUNT_FILE" 2>/dev/null || echo 0)
-echo $((COUNT + 1)) > "$REFCOUNT_FILE"
 
 PROJECT_DIR="$(pwd)"
 echo "{\"action\":\"claude_connect\",\"project_dir\":\"$PROJECT_DIR\"}" \

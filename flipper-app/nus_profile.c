@@ -82,14 +82,12 @@ typedef enum {
 /* Forward decl — defined below the profile state struct. */
 static bool nus_tx_read_cb(const void* context, const uint8_t** data, uint16_t* data_len);
 
-/* Security: we *advertise* pairing support (bonding_mode=true below) so
- * a client can opt in, but the characteristics themselves don't demand
- * authentication — forcing AUTHEN here turned the first non-ack write
- * into a pairing request that some centrals (incl. macOS CoreBluetooth
- * in non-interactive mode) silently abandoned, dropping the link.
- * Anthropic's spec explicitly allows unencrypted operation; upgrading to
- * AUTHEN for bonded transport-encrypt is a separate task. */
-#define NUS_CHAR_SEC ATTR_PERMISSION_NONE
+/* Security: both characteristics require an authenticated (PIN-paired) and
+ * therefore encrypted link, same as the firmware's own serial service.  The
+ * firmware sends a security request as soon as a central connects, so pairing
+ * normally finishes before the first GATT write. */
+#define NUS_RX_CHAR_SEC (ATTR_PERMISSION_AUTHEN_READ | ATTR_PERMISSION_AUTHEN_WRITE)
+#define NUS_TX_CHAR_SEC ATTR_PERMISSION_AUTHEN_READ
 
 static const BleGattCharacteristicParams nus_chars[NusCharCount] = {
     [NusCharRx] =
@@ -98,7 +96,7 @@ static const BleGattCharacteristicParams nus_chars[NusCharCount] = {
          .data.fixed.length = NUS_PROFILE_RX_MAX_LEN,
          .uuid_type = UUID_TYPE_128,
          .char_properties = CHAR_PROP_WRITE_WITHOUT_RESP | CHAR_PROP_WRITE,
-         .security_permissions = NUS_CHAR_SEC,
+         .security_permissions = NUS_RX_CHAR_SEC,
          .gatt_evt_mask = GATT_NOTIFY_ATTRIBUTE_WRITE,
          .is_variable = CHAR_VALUE_LEN_VARIABLE},
     [NusCharTx] = {
@@ -111,7 +109,7 @@ static const BleGattCharacteristicParams nus_chars[NusCharCount] = {
         .data.callback.context = NULL,
         .uuid_type = UUID_TYPE_128,
         .char_properties = CHAR_PROP_READ | CHAR_PROP_NOTIFY,
-        .security_permissions = NUS_CHAR_SEC,
+        .security_permissions = NUS_TX_CHAR_SEC,
         .gatt_evt_mask = GATT_DONT_NOTIFY_EVENTS,
         .is_variable = CHAR_VALUE_LEN_VARIABLE}};
 
@@ -256,12 +254,11 @@ static void nus_profile_get_gap_config(GapConfig* config, FuriHalBleProfileParam
     config->adv_service.UUID_Type = UUID_TYPE_16;
     config->adv_service.Service_UUID_16 = 0xFEA0;
     config->appearance_char = 0x8600;
-    /* Pairing is currently disabled — the NUS chars are ATTR_PERMISSION_NONE
-     * so the link stays unencrypted (Anthropic's spec allows this), and
-     * enabling bonding without a 6-digit passkey display UI causes half-
-     * finished pairing handshakes that some centrals refuse to retry. */
-    config->bonding_mode = false;
-    config->pairing_method = GapPairingNone;
+    /* Passkey pairing with bonding.  The firmware's Bt service draws the
+     * 6-digit PIN over the app; the user types it on the host once, and
+     * later reconnects reuse the stored key. */
+    config->bonding_mode = true;
+    config->pairing_method = GapPairingPinCodeShow;
     config->conn_param.conn_int_min = CONN_INTERVAL_MIN;
     config->conn_param.conn_int_max = CONN_INTERVAL_MAX;
     config->conn_param.slave_latency = 0;

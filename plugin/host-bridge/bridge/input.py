@@ -55,6 +55,28 @@ class InputBackend(ABC):
     async def send_modified_keystroke(self, key_code: int, modifiers: str) -> None:
         """Send a key code with modifier(s) (e.g. 'control down')."""
 
+class HelperInputBackend(InputBackend):
+    """Used with Flipper Bridge.app, which types on its own: nothing to do here."""
+
+    def set_target(self, target: dict[str, str] | None) -> None:
+        pass
+
+    async def send_keystroke(self, key: str) -> None:
+        pass
+
+    async def send_text(self, text: str) -> None:
+        pass
+
+    async def send_chars(self, text: str, *, focus: bool = True) -> None:
+        pass
+
+    async def send_modified_keystroke(self, key_code: int, modifiers: str) -> None:
+        pass
+
+    async def send_ctrl_c(self) -> None:
+        pass
+
+
 # ---------------------------------------------------------------------------
 # macOS AppleScript backend
 # ---------------------------------------------------------------------------

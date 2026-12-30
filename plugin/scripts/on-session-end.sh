@@ -3,9 +3,8 @@
 # SessionEnd hook: notify Flipper of disconnect, then stop the bridge
 # when the last session ends (reference-counted).
 
-SOCKET="/tmp/claude-flipper-bridge.sock"
-PIDFILE="/tmp/claude-flipper-bridge.pid"
-REFCOUNT_FILE="/tmp/claude-flipper-bridge.refcount"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$SCRIPT_DIR/_runtime.sh"
 
 # Read hook payload from stdin and extract the session end reason.
 PAYLOAD=$(cat)
@@ -26,12 +25,20 @@ try:
 except Exception:
     print("Disconnected")
 ' 2>/dev/null)
+RAW_REASON=$(echo "$PAYLOAD" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("reason") or "")' 2>/dev/null)
 
-# Decrement session reference counter
-COUNT=$(cat "$REFCOUNT_FILE" 2>/dev/null || echo 1)
-COUNT=$((COUNT - 1))
-if [ "$COUNT" -lt 0 ]; then COUNT=0; fi
-echo "$COUNT" > "$REFCOUNT_FILE"
+# Remove this session's marker, then count what remains.
+SESSION_ID=$(echo "$PAYLOAD" | flipper_session_id)
+
+rm -f "$SESSIONS_DIR/$SESSION_ID"
+live_sessions() { ls -1 "$SESSIONS_DIR" 2>/dev/null | wc -l | tr -d ' '; }
+COUNT=$(live_sessions)
+
+# /clear and /resume end this session but start a new one in the same Claude
+# process right away (its SessionStart re-increments the count): keep the bridge.
+# Killing it races that restart — SessionStart sees the dying bridge's socket and
+# skips starting a new one — and over BLE the restart would also have to re-scan.
+case "$RAW_REASON" in clear|resume) exit 0 ;; esac
 
 if [ -S "$SOCKET" ]; then
     python3 "${CLAUDE_PLUGIN_ROOT}/scripts/session-target.py" release_target "$SOCKET" >/dev/null 2>&1 || true
@@ -48,14 +55,20 @@ if [ "$COUNT" -le 0 ]; then
         sleep 0.5
     fi
 
+    # A session may have started while the message was being delivered. It found
+    # the bridge running and relies on it, so leave it alone.
+    if [ "$(live_sessions)" -gt 0 ]; then exit 0; fi
+
     if [ -f "$PIDFILE" ]; then
         PID=$(cat "$PIDFILE")
         if kill -0 "$PID" 2>/dev/null; then
             kill "$PID"
         fi
-        rm -f "$PIDFILE"
+        # The bridge needs a moment to shut down. Without its socket, a session
+        # that starts now launches a new one instead of relying on this one.
+        rm -f "$PIDFILE" "$SOCKET"
     fi
-    rm -f "$REFCOUNT_FILE"
+    rmdir "$SESSIONS_DIR" 2>/dev/null || true
 fi
 
 exit 0

@@ -23,16 +23,23 @@
 #include <furi.h>
 #include <furi_hal_bt.h>
 #include <bt/bt_service/bt.h>
+#include <storage/storage.h>
 
 #define TAG "NusTransport"
 
+/* Desktop mode keeps its own bonds.  The same Mac may also be bonded with
+ * the stock/Bridge-mode profile, and one shared key file would let each
+ * pairing evict the other.  It also limits "Forget" to this mode. */
+#define NUS_BT_KEYS_PATH APP_DATA_PATH(".nus_bt.keys")
+
 /* At most one NUS transport is active at a time.  Module-local state:
  *   s_bt         — record handle so the unpair API can reach bonding state
- *   s_secure     — true once a central has connected with our link (NUS
- *                  chars require ATTR_PERMISSION_AUTHEN_*, so a successful
- *                  connection implies the pairing handshake completed) */
+ *   s_secure     — true once the link is paired and encrypted.  Set when
+ *                  the firmware reports Connected (it does so only after
+ *                  pairing completes) or when an RX write arrives (the
+ *                  char requires AUTHEN_WRITE).  Nothing is sent before. */
 static Bt* s_bt = NULL;
-static bool s_secure = false;
+static volatile bool s_secure = false;
 
 typedef struct {
     Transport base; /* MUST be first */
@@ -55,6 +62,10 @@ static void nus_rx_cb(const uint8_t* data, uint16_t len, void* context) {
 
     FURI_LOG_D(TAG, "RX chunk: %u bytes", len);
 
+    /* The stack rejects writes on an unauthenticated link, so getting here
+     * proves it is encrypted, even if we missed the Connected event. */
+    s_secure = true;
+
     for(uint16_t i = 0; i < len; i++) {
         if(data[i] == '\n') {
             if(nt->rx_pos > 0) {
@@ -76,7 +87,7 @@ static void nus_status_changed_cb(BtStatus status, void* context) {
         FURI_LOG_I(TAG, "BLE central connected");
         nt->connected = true;
         nt->hello_sent = false;
-        s_secure = true; /* NUS chars require auth → reaching Connected implies bonded */
+        s_secure = true; /* firmware reports Connected only after pairing completes */
     } else {
         if(nt->connected) {
             FURI_LOG_I(TAG, "BLE central disconnected");
@@ -106,9 +117,12 @@ static void nus_start(Transport* t, TransportRxCallback cb, void* ctx) {
     bt_disconnect(nt->bt);
     furi_delay_ms(200);
 
+    bt_keys_storage_set_storage_path(nt->bt, NUS_BT_KEYS_PATH);
+
     nt->profile = bt_profile_start(nt->bt, ble_profile_nus, NULL);
     if(!nt->profile) {
         FURI_LOG_E(TAG, "bt_profile_start returned NULL");
+        bt_keys_storage_set_default_path(nt->bt);
         furi_record_close(RECORD_BT);
         nt->bt = NULL;
         s_bt = NULL;
@@ -135,6 +149,7 @@ static void nus_stop(Transport* t) {
     bt_disconnect(nt->bt);
     furi_delay_ms(200);
 
+    bt_keys_storage_set_default_path(nt->bt);
     bt_profile_restore_default(nt->bt);
 
     furi_record_close(RECORD_BT);
@@ -160,7 +175,12 @@ static void nus_send(Transport* t, const char* data, int len) {
      * Connected event (e.g. if the central attaches faster than we can
      * register), leaving the flag false even though the link is live and
      * RX is flowing. If the link is actually down, nus_profile_tx just
-     * returns false and we log it — no harm. */
+     * returns false and we log it — no harm.
+     * s_secure is safe to gate on: any received write also sets it. */
+    if(!s_secure) {
+        FURI_LOG_W(TAG, "nus_send: link not encrypted, dropping %d bytes", len);
+        return;
+    }
 
     /* Mirror the Anthropic reference firmware (claude-desktop-buddy
      * src/main.cpp sendCmd): the JSON body and the trailing '\n' go out
@@ -218,5 +238,4 @@ void transport_nus_forget_bonds(void) {
     }
     if(bt) bt_forget_bonded_devices(bt);
     if(opened_here) furi_record_close(RECORD_BT);
-    s_secure = false;
 }

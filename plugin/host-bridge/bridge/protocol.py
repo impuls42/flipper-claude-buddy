@@ -25,7 +25,7 @@ def decode(line: bytes) -> dict | None:
         msg = json.loads(line)
         if isinstance(msg, dict) and "t" in msg:
             return msg
-    except json.JSONDecodeError:
+    except ValueError:  # not JSON, or not even text (stock firmware over BLE)
         pass
     return None
 
@@ -57,6 +57,11 @@ def ping_msg(rssi: int | None = None) -> bytes:
 
 def menu_msg(items: list[str]) -> bytes:
     return encode("menu", {"items": "|".join(items)})
+
+
+def cmdmap_msg(full_commands: dict[str, str]) -> bytes:
+    """For Flipper Bridge.app only: labels the Flipper's menu cut off, in full."""
+    return encode("cmdmap", full_commands)
 
 
 def perm_msg(tool: str, detail: str = "") -> bytes:

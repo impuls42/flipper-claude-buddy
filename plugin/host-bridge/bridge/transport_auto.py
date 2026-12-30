@@ -10,12 +10,14 @@ import logging
 from .transport import Transport
 from .transport_usb import UsbTransport
 from .transport_bt import BtTransport
+from .transport_helper import HelperTransport
 
 log = logging.getLogger(__name__)
 
 
 class AutoTransport(Transport):
     def __init__(self):
+        self._helper = HelperTransport()
         self._usb = UsbTransport()
         self._bt = BtTransport()
         self._active: Transport | None = None
@@ -23,13 +25,31 @@ class AutoTransport(Transport):
     # ── Transport interface ────────────────────────────────────────
 
     async def connect(self) -> bool:
-        log.info("Auto: trying USB…")
+        if await self._helper.available():
+            # The app finds the Flipper on its own.  Do not compete with it.
+            log.debug("Auto: using Flipper Bridge.app")
+            self._active = self._helper
+            if await self._helper.wait_for_flipper():
+                return True
+            self._active = None
+            return False
+
+        log.debug("Auto: trying USB…")
         if await self._usb.connect():
             self._active = self._usb
             log.info("Auto: using USB")
             return True
 
-        log.info("Auto: USB not found, trying BLE…")
+        if self._usb.flipper_present:
+            # The Flipper is on the cable but its app is not answering.  When
+            # opened, the app will use USB, so keep retrying that.  On BLE we
+            # would only find the stock firmware's identical serial service
+            # and stay attached to it.
+            log.debug("Auto: Flipper is on USB, waiting for Claude Buddy to open")
+            self._active = None
+            return False
+
+        log.debug("Auto: USB not found, trying BLE…")
         if await self._bt.connect():
             self._active = self._bt
             log.info("Auto: using BLE")
@@ -37,6 +57,14 @@ class AutoTransport(Transport):
 
         self._active = None
         return False
+
+    @property
+    def types_itself(self) -> bool:
+        return self._active is not None and self._active.types_itself
+
+    @property
+    def is_own_flipper(self) -> bool:
+        return self._active is not None and self._active.is_own_flipper
 
     async def readline(self) -> bytes:
         return await self._active.readline()
