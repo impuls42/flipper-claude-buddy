@@ -11,6 +11,7 @@ neither Accessibility nor Bluetooth permission for Claude Buddy.
 The session hook opens the app when it is in `~/Applications`. It quits after
 10 minutes without a session. Remove it to go back to the plain Python bridge.
 macOS ties the permissions to the exact build, so it asks again after a rebuild.
+On macOS 27.3 and later, allow it to control only Claude rather than the entire Mac.
 
 **What it enforces**
 - Keys are typed only for messages that arrive from the Flipper. The local socket
