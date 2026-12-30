@@ -734,7 +734,8 @@ static void on_ui_event(UiEventType event, const char* data, void* context) {
 
     case UiEventEnter:
         app_notify(app, SoundEnter);
-        len = protocol_build_enter(app->tx_buf, sizeof(app->tx_buf));
+        len = protocol_build_enter(
+            app->tx_buf, sizeof(app->tx_buf), app_settings_get_cmd_enter());
         transport_send(app->transport, app->tx_buf, len);
         break;
 
@@ -848,7 +849,8 @@ static void on_ui_event(UiEventType event, const char* data, void* context) {
 
     case UiEventYes:
         app_notify(app, SoundCmd);
-        len = protocol_build_yes(app->tx_buf, sizeof(app->tx_buf));
+        len = protocol_build_yes(
+            app->tx_buf, sizeof(app->tx_buf), app_settings_get_cmd_enter());
         transport_send(app->transport, app->tx_buf, len);
         break;
 

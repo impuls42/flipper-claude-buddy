@@ -71,6 +71,14 @@ class MacHelper(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: d._dictating)
         self.assertEqual([c for c in own.method_calls if "send" in str(c)], []); dictation.start.assert_not_called()
 
+    async def test_command_enter_when_the_flipper_asks_for_it(self):
+        await self.start(); d, own, _ = await self.start_daemon()
+        await self.until(lambda: d.serial.connected)
+        self.press("enter", cmd=True); self.press("yes", cmd=True); self.press("enter", cmd=False); self.press("down", cmd=True)
+        await self.until(lambda: len(self.typed()) >= 5)
+        self.assertEqual(self.typed(), ["key 36 flags 1048576", "text [yes]", "key 36 flags 1048576", "key 36 flags 0", "key 125 flags 0"])
+        self.assertEqual([c for c in own.method_calls if "send" in str(c)], [])
+
     async def test_nothing_is_typed_unless_claude_is_in_front(self):
         await self.start(front="other"); d, *_ = await self.start_daemon()
         await self.until(lambda: d.serial.connected)

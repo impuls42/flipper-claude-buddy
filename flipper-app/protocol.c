@@ -142,8 +142,14 @@ int protocol_build_cmd(char* buf, int buf_size, const char* text) {
         text ? text : "");
 }
 
-int protocol_build_enter(char* buf, int buf_size) {
-    return build_simple(buf, buf_size, "enter");
+static int build_submit(char* buf, int buf_size, const char* type, bool cmd) {
+    if(!cmd) return build_simple(buf, buf_size, type);
+    if(!buf || buf_size <= 0) return 0;
+    return snprintf(buf, buf_size, "{\"v\":1,\"t\":\"%s\",\"d\":{\"cmd\":true}}\n", type);
+}
+
+int protocol_build_enter(char* buf, int buf_size, bool cmd) {
+    return build_submit(buf, buf_size, "enter", cmd);
 }
 
 int protocol_build_esc(char* buf, int buf_size) {
@@ -178,8 +184,8 @@ int protocol_build_backspace(char* buf, int buf_size) {
     return build_simple(buf, buf_size, "backspace");
 }
 
-int protocol_build_yes(char* buf, int buf_size) {
-    return build_simple(buf, buf_size, "yes");
+int protocol_build_yes(char* buf, int buf_size, bool cmd) {
+    return build_submit(buf, buf_size, "yes", cmd);
 }
 
 int protocol_build_pgup(char* buf, int buf_size) {

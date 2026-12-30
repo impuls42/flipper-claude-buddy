@@ -590,7 +590,7 @@ static void status_draw(Canvas* canvas, void* model) {
         hint_right(canvas, "Menu");
     } else {
         hint_left(canvas, "Esc");
-        hint_ok(canvas, "Enter");
+        hint_ok(canvas, app_settings_get_cmd_enter() ? "Cmd+Ent" : "Enter");
         hint_right(canvas, "Cmds");
     }
 }
@@ -773,23 +773,26 @@ static bool menu_input(InputEvent* event, void* context) {
 
 // ── Info View ────────────────────────────────────────────────────
 
-#define INFO_MENU_COUNT 5
-/* Order: BLE mode toggle on top, Help just before About.  The BLE row
- * is rendered dynamically — label shows the *current* mode so user
+#define INFO_MENU_COUNT 6
+#define INFO_MENU_ROWS  5 /* rows that fit on the screen; the rest scrolls */
+/* Order: toggles on top, Help just before About.  The BLE and Enter rows
+ * are rendered dynamically — label shows the *current* setting so user
  * sees what's active and toggles to the other. */
 #define INFO_IDX_BLE      0
-#define INFO_IDX_TRANS    1
-#define INFO_IDX_SHIFTTAB 2
-#define INFO_IDX_HELP     3
-#define INFO_IDX_ABOUT    4
+#define INFO_IDX_ENTER    1
+#define INFO_IDX_TRANS    2
+#define INFO_IDX_SHIFTTAB 3
+#define INFO_IDX_HELP     4
+#define INFO_IDX_ABOUT    5
 static const char* info_menu_items[INFO_MENU_COUNT] = {
-    NULL /* BLE mode */, "Transcript", "Shift+Tab", "Help", "About"};
+    NULL /* BLE mode */, NULL /* Enter key */, "Transcript", "Shift+Tab", "Help", "About"};
 
-/* Shift+Tab is a Bridge-only action (the Flipper asks the host to send a
- * Shift+Tab keystroke into the active shell); in Desktop mode there is no
- * keystroke path, so hide the entry entirely. */
+/* Shift+Tab and the Enter key setting are Bridge-only (the Flipper asks the
+ * host to send keystrokes); in Desktop mode there is no keystroke path, so
+ * hide the entries entirely. */
 static bool info_menu_item_visible(int idx) {
-    if(idx == INFO_IDX_SHIFTTAB && app_settings_get_ble_mode() == BleModeDesktop)
+    if((idx == INFO_IDX_SHIFTTAB || idx == INFO_IDX_ENTER) &&
+       app_settings_get_ble_mode() == BleModeDesktop)
         return false;
     return true;
 }
@@ -930,22 +933,32 @@ static void info_draw(Canvas* canvas, void* model) {
 
     if(m->page == InfoPageMenu) {
         draw_header(canvas, "MENU", false);
-        /* Up to 5 items in 39px of list space (y=14..53, footer at 53).
-         * Hidden items collapse — we render with a visible-slot counter
-         * for y-position so there's no blank row in the middle. */
+        /* INFO_MENU_ROWS items in 39px of list space (y=14..53, footer at 53).
+         * Hidden items collapse — we collect the visible ones first, so
+         * there's no blank row in the middle, and scroll to the selection. */
         if(!info_menu_item_visible(m->index)) m->index = info_menu_step(m->index, 1);
         const int item_h = 8;
         const int list_y = 14;
-        int vpos = 0;
+        int shown[INFO_MENU_COUNT];
+        int count = 0, selected = 0;
         for(int i = 0; i < INFO_MENU_COUNT; i++) {
             if(!info_menu_item_visible(i)) continue;
-            int by = list_y + vpos * item_h;
-            vpos++;
+            if(i == m->index) selected = count;
+            shown[count++] = i;
+        }
+        int first = selected - (INFO_MENU_ROWS - 1);
+        if(first < 0) first = 0;
+        for(int row = 0; row < INFO_MENU_ROWS && first + row < count; row++) {
+            int i = shown[first + row];
+            int by = list_y + row * item_h;
             const char* label = info_menu_items[i];
             if(i == INFO_IDX_BLE) {
                 label = (app_settings_get_ble_mode() == BleModeDesktop)
                             ? "Claude Desktop (BLE)"
                             : "Claude Code (USB/BLE)";
+            } else if(i == INFO_IDX_ENTER) {
+                label = app_settings_get_cmd_enter() ? "OK sends: Cmd+Enter" :
+                                                       "OK sends: Enter";
             }
             canvas_set_font(canvas, FontSecondary);
             if(i == m->index) {
@@ -957,8 +970,11 @@ static void info_draw(Canvas* canvas, void* model) {
                 canvas_draw_str(canvas, 5, by + 6, label);
             }
         }
+        if(count > INFO_MENU_ROWS) {
+            draw_scrollbar(canvas, first, count - INFO_MENU_ROWS + 1, HDR_H + 1, FTR_Y - 1);
+        }
         draw_footer_sep(canvas);
-        hint_ok(canvas, "Open");
+        hint_ok(canvas, m->index == INFO_IDX_ENTER ? "Switch" : "Open");
         hint_back(canvas, "Back");
     } else if(m->page == InfoPageHelp) {
         draw_header(canvas, "HELP", false);
@@ -980,7 +996,10 @@ static void info_draw(Canvas* canvas, void* model) {
                     draw_help_icon(canvas, 2, y, e->button);
                     if(e->hold) canvas_draw_str(canvas, 9, y, "Hold");
                     canvas_draw_str(canvas, HELP_COLON_X, y, ":");
-                    canvas_draw_str(canvas, HELP_DESC_X, y, e->desc);
+                    const char* desc = e->desc;
+                    if(e->button == HelpBtnOk && app_settings_get_cmd_enter())
+                        desc = e->hold ? "Yes + Cmd+Enter" : "Cmd+Enter";
+                    canvas_draw_str(canvas, HELP_DESC_X, y, desc);
                 }
             }
             y += HELP_LINE_H;
@@ -1148,17 +1167,24 @@ static bool info_input(InputEvent* event, void* context) {
                     ui->event_callback(UiEventToggleBleMode, NULL, ui->event_context);
                 return true;
             }
+            if(m->index == INFO_IDX_ENTER) {
+                app_settings_set_cmd_enter(!app_settings_get_cmd_enter());
+                view_commit_model(ui->info_view, true);
+                return true;
+            }
             if(m->index == INFO_IDX_SHIFTTAB) {
                 view_commit_model(ui->info_view, false);
                 if(ui->event_callback)
                     ui->event_callback(UiEventShiftTab, NULL, ui->event_context);
                 return true;
             }
-            /* Map remaining entries to their sub-pages.  BLE (0) and
-             * Shift+Tab (2) are handled above; their entries here are
-             * placeholders. */
+            /* Map remaining entries to their sub-pages.  The others are
+             * handled above. */
             const InfoPage pages[INFO_MENU_COUNT] = {
-                0, InfoPageTranscript, 0, InfoPageHelp, InfoPageAbout};
+                [INFO_IDX_TRANS] = InfoPageTranscript,
+                [INFO_IDX_HELP] = InfoPageHelp,
+                [INFO_IDX_ABOUT] = InfoPageAbout,
+            };
             m->page = pages[m->index];
             m->scroll = 0;
             m->h_scroll = 0;

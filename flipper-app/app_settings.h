@@ -40,6 +40,12 @@ void app_settings_set_owner_name(const char* name);
 bool app_settings_get_device_name(char* out, int out_size);
 void app_settings_set_device_name(const char* name);
 
+/* Bridge mode: OK (and "yes") submit with Command+Enter instead of Enter, for
+ * hosts where plain Enter starts a new line.  Cached, so it is cheap to call
+ * while drawing. */
+bool app_settings_get_cmd_enter(void);
+void app_settings_set_cmd_enter(bool enabled);
+
 #ifdef __cplusplus
 }
 #endif

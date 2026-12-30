@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 from collections import OrderedDict
 from pathlib import Path
 from . import config, protocol
@@ -93,10 +94,17 @@ class Daemon:
                 await self._input.send_chars(text + " ")
 
         elif msg_type == "yes":
-            await self._send_to_claude("yes")
+            if data.get("cmd"):
+                await self._input.send_chars("yes")
+                await self._send_cmd_enter()
+            else:
+                await self._send_to_claude("yes")
 
         elif msg_type == "enter":
-            await self._send_keystroke("return")
+            if data.get("cmd"):
+                await self._send_cmd_enter()
+            else:
+                await self._send_keystroke("return")
 
         elif msg_type == "pgup":
             await self._send_keystroke("page_up")
@@ -521,6 +529,11 @@ class Daemon:
 
     async def _send_ctrl_c(self):
         await self._input.send_ctrl_c()
+
+    async def _send_cmd_enter(self):
+        """Command+Enter, or its equivalent Ctrl+Enter outside macOS."""
+        modifier = "command down" if sys.platform == "darwin" else "control down"
+        await self._input.send_modified_keystroke(36, modifier)
 
     async def _send_keystroke(self, key: str):
         await self._input.send_keystroke(key)

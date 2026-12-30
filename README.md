@@ -44,6 +44,8 @@ Once paired, Claude Desktop auto-reconnects whenever both sides are online.
 | BACK | Send Backspace (⌫) |
 | BACK (hold) | Exit |
 
+If Claude needs **Command+Enter** to send (for example because Enter starts a new line), hold **Right → MENU** and switch **OK sends: Enter** to **OK sends: Cmd+Enter**. It also applies to holding OK. On Linux this sends Ctrl+Enter.
+
 ## Setup
 
 ### 1. Install the Flipper app

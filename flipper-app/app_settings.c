@@ -23,6 +23,9 @@ typedef struct __attribute__((packed)) {
     /* NUL-terminated within the allotted buffer; unused tail bytes zero. */
     char owner_name[APP_SETTINGS_NAME_MAX];
     char device_name[APP_SETTINGS_DEVNAME_MAX];
+    /* Appended without a new version: older apps read only the part they know,
+     * and a file without this byte leaves the default (off). */
+    uint8_t cmd_enter;
 } AppSettingsFile;
 
 static void zero_out(AppSettingsFile* s) {
@@ -127,4 +130,24 @@ void app_settings_set_device_name(const char* name) {
     if(name) strlcpy(s.device_name, name, sizeof(s.device_name));
     s.version = SETTINGS_VERSION;
     write_all(&s);
+}
+
+static int8_t s_cmd_enter = -1; /* -1 = not read yet */
+
+bool app_settings_get_cmd_enter(void) {
+    if(s_cmd_enter < 0) {
+        AppSettingsFile s;
+        read_all(&s);
+        s_cmd_enter = (s.cmd_enter == 1) ? 1 : 0;
+    }
+    return s_cmd_enter == 1;
+}
+
+void app_settings_set_cmd_enter(bool enabled) {
+    AppSettingsFile s;
+    read_all(&s);
+    s.cmd_enter = enabled ? 1 : 0;
+    s.version = SETTINGS_VERSION;
+    write_all(&s);
+    s_cmd_enter = enabled ? 1 : 0;
 }

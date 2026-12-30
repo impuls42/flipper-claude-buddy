@@ -13,7 +13,7 @@ final class Typist {
         and certificate leaf[subject.OU] = "Q6L2SF6YDW"
         """
     private static let keys: [String: (CGKeyCode, CGEventFlags)] = [
-        "enter": (36, []), "esc": (53, []), "down": (125, []), "backspace": (51, []),
+        "esc": (53, []), "down": (125, []), "backspace": (51, []),
         "pgup": (116, []), "pgdown": (121, []), "shift_tab": (48, .maskShift),
         "ctrl_o": (31, .maskControl), "ctrl_e": (14, .maskControl), "interrupt": (8, .maskControl),
     ]
@@ -29,9 +29,13 @@ final class Typist {
     // MARK: Input
 
     func handle(_ m: Message) {
+        // Set on the Flipper: submit with Command+Enter instead of Enter.
+        let submit: CGEventFlags = m.data["cmd"] as? Bool == true ? .maskCommand : []
         switch m.type {
+        case "enter":
+            if let pid = target(submit.isEmpty ? "enter" : "cmd+enter") { key(36, submit, pid) }
         case "yes":
-            if let pid = target(m.type) { text("yes", pid); usleep(50_000); again(pid) { key(36, [], $0) } }
+            if let pid = target(m.type) { text("yes", pid); usleep(50_000); again(pid) { key(36, submit, $0) } }
         case "cmd":
             // The menu comes from the bridge, so a label could hide a line break
             // that sends the text instead of leaving it for review.

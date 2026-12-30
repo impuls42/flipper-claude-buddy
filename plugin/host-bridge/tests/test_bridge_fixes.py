@@ -188,6 +188,27 @@ class Ble(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(run(0, iterm, may_prompt=False))
 
 
+class Submit(unittest.IsolatedAsyncioTestCase):
+    """OK and "yes" without Flipper Bridge.app, as set on the Flipper."""
+
+    async def calls(self, kind, platform, **data):
+        own = mock.Mock(**{f: mock.AsyncMock() for f in ("send_keystroke", "send_text", "send_chars", "send_modified_keystroke")})
+        dm = daemon_mod.Daemon(mock.Mock(types_itself=False), mock.Mock(), own)
+        with mock.patch.object(sys, "platform", platform):
+            await dm._handle_flipper_msg({"t": kind, "d": data})
+        return [(c[0], *c[1]) for c in own.method_calls if c[0].startswith("send")]
+
+    async def test_plain_enter_is_the_default(self):
+        self.assertEqual(await self.calls("enter", "darwin"), [("send_keystroke", "return")])
+        self.assertEqual(await self.calls("yes", "darwin"), [("send_text", "yes")])
+
+    async def test_command_enter(self):
+        cmd, ctrl = (("send_modified_keystroke", 36, m) for m in ("command down", "control down"))
+        self.assertEqual(await self.calls("enter", "darwin", cmd=True), [cmd])
+        self.assertEqual(await self.calls("yes", "darwin", cmd=True), [("send_chars", "yes"), cmd])
+        self.assertEqual(await self.calls("enter", "linux", cmd=True), [ctrl])
+
+
 class Ipc(unittest.IsolatedAsyncioTestCase):
     async def test_private_socket_and_replacement_survives(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as d, mock.patch.object(config, "SOCKET_PATH", d + "/s"):

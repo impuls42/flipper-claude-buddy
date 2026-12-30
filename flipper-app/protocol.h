@@ -72,7 +72,9 @@ bool protocol_parse(const char* json_line, ProtocolMessage* msg);
 // Build outgoing JSON messages into buf. Returns bytes written.
 int protocol_build_hello(char* buf, int buf_size);
 int protocol_build_cmd(char* buf, int buf_size, const char* text);
-int protocol_build_enter(char* buf, int buf_size);
+/* cmd: submit with Command+Enter instead of Enter.  Hosts that do not know the
+ * field fall back to plain Enter. */
+int protocol_build_enter(char* buf, int buf_size, bool cmd);
 int protocol_build_esc(char* buf, int buf_size);
 int protocol_build_voice(char* buf, int buf_size);
 int protocol_build_space_down(char* buf, int buf_size);
@@ -82,7 +84,7 @@ int protocol_build_pong(char* buf, int buf_size);
 int protocol_build_perm_resp(char* buf, int buf_size, bool allow, bool always, bool esc);
 int protocol_build_interrupt(char* buf, int buf_size);
 int protocol_build_backspace(char* buf, int buf_size);
-int protocol_build_yes(char* buf, int buf_size);
+int protocol_build_yes(char* buf, int buf_size, bool cmd);
 int protocol_build_pgup(char* buf, int buf_size);
 int protocol_build_pgdown(char* buf, int buf_size);
 int protocol_build_ctrl_o(char* buf, int buf_size);
