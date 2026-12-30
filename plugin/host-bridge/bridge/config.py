@@ -4,6 +4,20 @@ import os
 import sys
 from pathlib import Path
 
+def _macos_user_dir() -> str:
+    """DARWIN_USER_TEMP_DIR (/var/folders/../T, mode 700), or "" elsewhere.
+
+    Asked from the system, not $TMPDIR, which sandboxed shells override.
+    """
+    if sys.platform != "darwin":
+        return ""
+    try:
+        d = os.confstr(65537)
+    except (OSError, ValueError):
+        return ""
+    return d.rstrip("/") if d and os.path.isdir(d) else ""
+
+
 def _runtime_dir() -> str:
     """Per-user private directory for runtime files.
 
@@ -15,15 +29,9 @@ def _runtime_dir() -> str:
     explicit = os.environ.get("FLIPPER_BRIDGE_RUNTIME_DIR", "")
     if explicit:
         return explicit.rstrip("/")
-    if sys.platform == "darwin":
-        # DARWIN_USER_TEMP_DIR (/var/folders/../T, mode 700). Asked from the
-        # system, not $TMPDIR, which sandboxed shells override.
-        try:
-            d = os.confstr(65537)
-        except (OSError, ValueError):
-            d = None
-        if d and os.path.isdir(d):
-            return d.rstrip("/")
+    macos = _macos_user_dir()
+    if macos:
+        return macos
     xdg = os.environ.get("XDG_RUNTIME_DIR", "")
     if xdg and os.path.isdir(xdg):
         return xdg.rstrip("/")  # Linux: /run/user/<uid>, mode 700
@@ -40,8 +48,10 @@ SOCKET_PATH = os.environ.get(
     os.path.join(RUNTIME_DIR, "claude-flipper-bridge.sock"),
 )
 
-# Socket of the optional macOS app that owns the Flipper link and the typing
-HELPER_SOCKET_PATH = os.path.join(RUNTIME_DIR, "claude-flipper-helper.sock")
+# Socket of the optional macOS app that owns the Flipper link and the typing.
+# The app takes no settings from outside, so FLIPPER_BRIDGE_RUNTIME_DIR does not
+# move it.
+HELPER_SOCKET_PATH = os.path.join(_macos_user_dir() or RUNTIME_DIR, "claude-flipper-helper.sock")
 
 SERIAL_BAUD = 115200
 
@@ -101,6 +111,12 @@ BT_SCAN_TIMEOUT  = float(os.environ.get("FLIPPER_BT_SCAN_TIMEOUT", "10"))
 # forged, so this prevents mix-ups and drive-bys, not a targeted attacker;
 # FLIPPER_BT_ADDRESS pins the exact peer (see "BT: found <name> (<addr>)").
 BT_ADDRESS = os.environ.get("FLIPPER_BT_ADDRESS", "").strip()
+# With Claude Buddy closed, the stock firmware offers the same serial service but
+# never answers.  How long to wait for an answer, and how long to leave the
+# Flipper's only BLE connection to others (e.g. its mobile app) after none came.
+BT_ANSWER_TIMEOUT = 10.0
+BT_PAIRING_TIMEOUT = 60.0  # macOS, until the first answer: the PIN has to be typed
+BT_UNANSWERED_PAUSE = 30.0
 
 
 def bt_pet_name(name: str) -> str:

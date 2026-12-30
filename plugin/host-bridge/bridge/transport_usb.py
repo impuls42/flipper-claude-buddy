@@ -13,6 +13,8 @@ log = logging.getLogger(__name__)
 
 
 class UsbTransport(Transport):
+    is_own_flipper = True  # it is plugged in
+
     def __init__(self):
         self._reader = None
         self._writer = None

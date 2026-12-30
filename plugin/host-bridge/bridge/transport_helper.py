@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 
 class HelperTransport(Transport):
     types_itself = True  # the daemon must not send keystrokes
+    is_own_flipper = True  # its name is built into the app
 
     def __init__(self):
         self._reader: asyncio.StreamReader | None = None

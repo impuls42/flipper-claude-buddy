@@ -22,9 +22,9 @@ class MacHelper(unittest.IsolatedAsyncioTestCase):
             subprocess.run([ROOT / "mac-helper/build.sh", "Pixelo", out], env={**os.environ, "TESTING": "1"}, check=True, capture_output=True)
             cls.binary = out + "/helper-test"
 
-    async def start(self, front="claude", app=True):
+    async def start(self, front="claude", app=True, stuck=False):
         self.dir = tempfile.mkdtemp(dir="/tmp"); self.addCleanup(shutil.rmtree, self.dir, True)
-        self.port = FakePort(app=app)
+        self.port = FakePort(app=app, stuck=stuck)
         self.helper = subprocess.Popen([self.binary], env={"FBH_DIR": self.dir, "FBH_PORT": self.port.path, "FBH_FRONT": front})
         self.addCleanup(self.helper.wait); self.addCleanup(self.helper.kill)
         self.sock = self.dir + "/claude-flipper-helper.sock"
@@ -93,6 +93,19 @@ class MacHelper(unittest.IsolatedAsyncioTestCase):
         r2, w2 = await asyncio.open_unix_connection(self.sock)          # second client is turned away
         self.assertEqual(await asyncio.wait_for(r2.read(), 2), b""); w2.close()
         self.assertEqual(os.stat(self.sock).st_mode & 0o777, 0o600); w.close()
+
+    async def test_line_breaks_in_menu_labels_are_not_typed(self):
+        await self.start(); r, w = await asyncio.open_unix_connection(self.sock)
+        await asyncio.wait_for(r.readline(), 6)
+        for label in ("/clear\n", "/a\rb", "/plan"): self.press("cmd", text=label)
+        await self.until(lambda: self.typed()); await asyncio.sleep(0.2)
+        self.assertEqual(self.typed(), ["text [/plan ]"]); w.close()
+
+    async def test_usb_is_retried_after_a_failed_first_ping(self):
+        await self.start(stuck=True); d, *_ = await self.start_daemon()
+        await asyncio.sleep(1); self.assertFalse(d.serial.connected)
+        self.port.reading.set()
+        await self.until(lambda: d.serial.connected, 8)
 
     async def test_waits_for_the_app_and_survives_reconnects(self):
         await self.start(app=False); d, *_ = await self.start_daemon()

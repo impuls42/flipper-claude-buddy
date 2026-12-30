@@ -30,7 +30,7 @@
     "bluetoothName": {
       "title": "Bluetooth Name",
       "type": "string",
-      "description": "Flipper Zero BLE device name prefix (required for BLE — shown in Flipper mobile app, e.g. 'Flipper')",
+      "description": "Name of your Flipper Zero as shown in the Flipper mobile app, e.g. 'Pixelo'. The bridge then connects over Bluetooth to that Flipper only. Leave empty to learn it from the first USB connection.",
       "sensitive": false
     }
   }

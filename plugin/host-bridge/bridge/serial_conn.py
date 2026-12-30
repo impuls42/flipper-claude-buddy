@@ -28,6 +28,10 @@ class SerialConnection:
     def types_itself(self) -> bool:
         return self._transport.types_itself
 
+    @property
+    def is_own_flipper(self) -> bool:
+        return self._transport.is_own_flipper
+
     # ── Connection ─────────────────────────────────────────────────
 
     async def connect(self) -> bool:

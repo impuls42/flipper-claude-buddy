@@ -49,7 +49,7 @@ class AutoTransport(Transport):
             self._active = None
             return False
 
-        log.info("Auto: USB not found, trying BLE…")
+        log.debug("Auto: USB not found, trying BLE…")
         if await self._bt.connect():
             self._active = self._bt
             log.info("Auto: using BLE")
@@ -61,6 +61,10 @@ class AutoTransport(Transport):
     @property
     def types_itself(self) -> bool:
         return self._active is not None and self._active.types_itself
+
+    @property
+    def is_own_flipper(self) -> bool:
+        return self._active is not None and self._active.is_own_flipper
 
     async def readline(self) -> bytes:
         return await self._active.readline()

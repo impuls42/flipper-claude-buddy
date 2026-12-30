@@ -3,7 +3,7 @@ import asyncio, json, os, pty, re, socket, stat, subprocess, sys, tempfile, thre
 from pathlib import Path
 from unittest import mock
 
-from bridge import config, transport_bt
+from bridge import config, daemon as daemon_mod, transport_bt
 from bridge.claude_ipc import ClaudeIPC
 from bridge.transport_auto import AutoTransport
 from bridge.transport_usb import UsbTransport
@@ -14,13 +14,23 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 class FakePort:
     """A pty that behaves like the firmware CLI (echo) or like the app (hello)."""
 
-    def __init__(self, app: bool):
+    def __init__(self, app: bool, stuck: bool = False):
         self.master, slave = pty.openpty()
         tty.setraw(self.master); tty.setraw(slave)
         self.path, self.slave, self.app = os.ttyname(slave), slave, app
+        self.reading = threading.Event()
+        if stuck:  # fill the port's buffer, so that the next write to it fails
+            os.set_blocking(slave, False)
+            try:
+                while os.write(slave, b"x" * 512): pass
+            except BlockingIOError:
+                pass
+        else:
+            self.reading.set()
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
+        self.reading.wait()
         try:
             while data := os.read(self.master, 4096):
                 if not self.app:
@@ -102,16 +112,80 @@ class Ble(unittest.IsolatedAsyncioTestCase):
         devs = [("Flipper Pixelo", None, "FAKE", [UUID]), ("?", None, "AA:BB", [])]
         self.assertEqual((await self.scan(devs, "Pixelo", "aa:bb"))["match"], "AA:BB")
 
+    async def test_rejected_flippers_are_named_in_the_log(self):
+        with self.assertLogs("bridge.transport_bt", "WARNING") as logs:
+            await self.scan([("Flipper Zorblat", None, "Z", ["00003081-0000-1000-8000-00805f9b34fb"]), ("TV", None, "T", [])], "Pix")
+        text = "\n".join(logs.output)
+        self.assertIn("ignored Flipper Zorblat, because only 'Pix'", text); self.assertNotIn("TV", text)
+
+    async def link(self, behaviour, t=None):
+        """Connect to a Flipper that answers ("app"), stays silent ("stock") or drops the link."""
+        device = types.SimpleNamespace(name="Flipper Pixelo", address="A"); clients = []
+
+        class Client:
+            def __init__(self, d, disconnected_callback):
+                self.dropped, self.is_connected = disconnected_callback, True
+                self.services = types.SimpleNamespace(get_characteristic=lambda u: types.SimpleNamespace(properties=[]))
+                clients.append(self)
+            async def connect(self): pass
+            async def start_notify(self, uuid, cb): self.cb = cb
+            async def disconnect(self): self.is_connected = False; self.dropped(self)
+            async def write_gatt_char(self, uuid, data, response):
+                if behaviour == "app":
+                    self.cb(0, bytearray(b'{"v":1,"t":"hel')); self.cb(0, bytearray(b'lo","d":{}}\n'))
+                elif behaviour == "stock":
+                    self.cb(0, bytearray(b"\xff\x00\n"))
+                else:
+                    self.is_connected = False; self.dropped(self)
+
+        scanner = types.SimpleNamespace(find_device_by_filter=mock.AsyncMock(return_value=device))
+        t = t or transport_bt.BtTransport()
+        with mock.patch.dict(sys.modules, bleak=types.SimpleNamespace(BleakScanner=scanner, BleakClient=Client)), \
+             mock.patch.object(transport_bt, "_macos_bluetooth_blocked", return_value=""), \
+             mock.patch.object(config, "BT_PAIRING_TIMEOUT", 0.2), mock.patch.object(config, "BT_ANSWER_TIMEOUT", 0.2):
+            ok = await t.connect()
+        return t, ok, clients
+
+    async def test_only_an_answering_app_counts_as_connected(self):
+        t, ok, clients = await self.link("app")
+        self.assertTrue(ok); self.assertEqual(json.loads(await t.readline())["t"], "hello")
+        t, ok, clients = await self.link("stock")
+        self.assertFalse(ok); self.assertFalse(clients[0].is_connected)
+        _, ok, clients = await self.link("app", t)                   # leaves the Flipper to others for a while
+        self.assertFalse(ok); self.assertEqual(clients, [])
+
+    async def test_a_dropped_link_is_retried_once_at_once(self):
+        t, ok, clients = await self.link("drop"); self.assertFalse(ok)
+        t, ok, clients = await self.link("drop", t); self.assertEqual(len(clients), 1)
+        _, ok, clients = await self.link("app", t); self.assertEqual(clients, [])
+
+    async def test_name_is_learned_only_from_the_users_own_flipper(self):
+        with tempfile.TemporaryDirectory() as d:
+            for own in (False, True):
+                cache = f"{d}/{own}"
+                with mock.patch.object(config, "BT_NAME_CACHE", cache), mock.patch.object(daemon_mod, "_save_bt_name_to_plugin_config") as save:
+                    dm = daemon_mod.Daemon(mock.Mock(is_own_flipper=own, types_itself=False), mock.Mock(), mock.Mock())
+                    dm._load_commands = lambda: []
+                    await dm._handle_flipper_msg({"t": "hello", "d": {"bt": "Zorblat"}})
+                    self.assertEqual((os.path.exists(cache), save.called), (own, own))
+        self.assertTrue(UsbTransport.is_own_flipper); self.assertFalse(transport_bt.BtTransport.is_own_flipper)
+
     async def test_blocked_bluetooth_is_never_touched(self):
         self.assertEqual(await self.scan([("Flipper Pixelo", None, "M", [UUID])], "Pixelo", blocked="no"), {})
 
     def test_macos_guard(self):
-        def run(status, term):
+        def run(status, term={}, may_prompt=None):
             m = types.SimpleNamespace(CBManager=types.SimpleNamespace(authorization=lambda: status))
+            env = {k: "" for k in transport_bt._TERMINAL_VARS} | term
             with mock.patch.dict(sys.modules, CoreBluetooth=m), mock.patch.object(sys, "platform", "darwin"), \
-                 mock.patch.dict(os.environ, {"TERM_PROGRAM": term}):
+                 mock.patch.object(transport_bt, "_responsible_app_may_prompt", return_value=may_prompt), \
+                 mock.patch.dict(os.environ, env):
                 return bool(transport_bt._macos_bluetooth_blocked())
-        self.assertEqual([run(3, ""), run(0, ""), run(0, "iTerm.app"), run(2, "iTerm.app")], [False, True, False, True])
+        iterm = {"TERM_PROGRAM": "iTerm.app"}
+        self.assertEqual([run(3), run(0), run(0, iterm), run(2, iterm)], [False, True, False, True])
+        self.assertFalse(run(0, {"ALACRITTY_WINDOW_ID": "1"}))       # sets no TERM_PROGRAM
+        self.assertFalse(run(0, may_prompt=True))                    # the app itself decides, if known
+        self.assertTrue(run(0, iterm, may_prompt=False))
 
 
 class Ipc(unittest.IsolatedAsyncioTestCase):
@@ -134,6 +208,14 @@ class Hooks(unittest.TestCase):
                      run(sys.executable, "-B", "-c", "import _runtime; print(_runtime.SOCKET_PATH)"),
                      run(sys.executable, "-B", "-c", f"import sys; sys.path.insert(0, {str(SCRIPTS.parent / 'host-bridge')!r}); from bridge import config; print(config.SOCKET_PATH)")}
             self.assertEqual(len(paths), 1, paths)
+
+    @unittest.skipUnless(sys.platform == "darwin", "the app is for macOS")
+    def test_app_socket_ignores_the_runtime_dir_override(self):
+        env = {**os.environ, "FLIPPER_BRIDGE_RUNTIME_DIR": "/tmp/elsewhere"}
+        run = lambda *c: subprocess.check_output(c, env=env, text=True, cwd=SCRIPTS).strip()
+        want = run("getconf", "DARWIN_USER_TEMP_DIR") + "claude-flipper-helper.sock"
+        self.assertEqual(run("bash", "-c", '. ./_runtime.sh; echo "$HELPER_SOCKET"'), want)
+        self.assertEqual(run(sys.executable, "-B", "-c", f"import sys; sys.path.insert(0, {str(SCRIPTS.parent / 'host-bridge')!r}); from bridge import config; print(config.HELPER_SOCKET_PATH)"), want)
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS ships the right nc")
     def test_shell_hooks_work_with_gnu_netcat_first_in_path(self):

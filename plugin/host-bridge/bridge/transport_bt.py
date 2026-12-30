@@ -18,11 +18,14 @@ Install dependency:  pip install bleak   (or: pip install ".[bt]")
 """
 
 import asyncio
+import ctypes
 import logging
 import os
+import plistlib
 import sys
+from pathlib import Path
 
-from . import config
+from . import config, protocol
 from .transport import Transport
 
 log = logging.getLogger(__name__)
@@ -30,6 +33,37 @@ log = logging.getLogger(__name__)
 
 FLIPPER_SERIAL_TX_UUID = "19ed82ae-ed21-4c9d-4145-228e61fe0000"  # Flipper→host (notify)
 FLIPPER_SERIAL_RX_UUID = "19ed82ae-ed21-4c9d-4145-228e62fe0000"  # host→Flipper (write)
+
+
+# Set by terminals, which can show the permission prompt.  Not all of them set
+# TERM_PROGRAM (Alacritty does not).
+_TERMINAL_VARS = ("TERM_PROGRAM", "ALACRITTY_WINDOW_ID", "ALACRITTY_SOCKET", "KITTY_WINDOW_ID",
+                  "WEZTERM_PANE", "ITERM_SESSION_ID", "GHOSTTY_RESOURCES_DIR")
+
+
+def _responsible_app_may_prompt() -> bool | None:
+    """Can the app macOS holds responsible for this process ask for Bluetooth?
+
+    That is the app the user started (a terminal, Claude, …), not Python.  It
+    needs a usage description in its Info.plist; Apple's own Terminal does not.
+    Returns None if this cannot be determined.
+    """
+    try:
+        lib = ctypes.CDLL(None)
+        pid = lib.responsibility_get_pid_responsible_for_pid(os.getpid())
+        buf = ctypes.create_string_buffer(4096)
+        if pid <= 0 or lib.proc_pidpath(pid, buf, len(buf)) <= 0:
+            return None
+        exe = Path(os.fsdecode(buf.value))
+        if exe.is_relative_to("/System/Applications"):
+            return True
+        for parent in exe.parents:
+            if parent.name == "Contents" and parent.parent.suffix == ".app":
+                info = plistlib.loads((parent / "Info.plist").read_bytes())
+                return "NSBluetoothAlwaysUsageDescription" in info
+    except Exception as e:
+        log.debug("BT: responsible app unknown: %r", e)
+    return None
 
 
 def _macos_bluetooth_blocked() -> str:
@@ -54,10 +88,14 @@ def _macos_bluetooth_blocked() -> str:
     if status in (1, 2):  # restricted, denied
         return ("Bluetooth is turned off for this app in System Settings → "
                 "Privacy & Security → Bluetooth. Use the USB cable.")
-    if os.environ.get("TERM_PROGRAM"):  # terminals can show the permission prompt
+    may_prompt = _responsible_app_may_prompt()
+    if may_prompt is None:
+        may_prompt = any(os.environ.get(v) for v in _TERMINAL_VARS)
+    if may_prompt:
         return ""
-    return ("macOS does not allow Bluetooth for the app that started this bridge. "
-            "Use the USB cable, or start Claude Code from a terminal.")
+    return ("The app that started this bridge cannot ask macOS for Bluetooth access. "
+            "Use the USB cable, or start Claude Code from a terminal (if that does not "
+            "ask either, run the plugin's scripts/bt-authorize.py there once).")
 
 
 class BtTransport(Transport):
@@ -69,6 +107,9 @@ class BtTransport(Transport):
         self._rx_event = asyncio.Event()
         self._closed = True
         self._blocked_logged = False
+        self._answered = False       # Claude Buddy has answered over BLE before
+        self._not_before = 0.0       # loop time of the next attempt
+        self._dropped_before = False
 
     # ── Transport interface ────────────────────────────────────────
 
@@ -86,17 +127,27 @@ class BtTransport(Transport):
                 self._blocked_logged = True
             return False
 
+        if asyncio.get_running_loop().time() < self._not_before:
+            return False
+
         adv_uuid = config.FLIPPER_ADV_UUID.lower()
         name_prefix = config.BT_DEVICE_NAME
         pinned = config.BT_ADDRESS.lower()
         wanted = config.bt_pet_name(name_prefix)
 
+        others: set[str] = set()  # Flippers in range that are not the wanted one
+
         def _is_flipper(device, adv_data) -> bool:
-            if pinned:
-                return str(device.address).lower() == pinned
-            if wanted:
-                names = (adv_data.local_name, device.name)
-                return any(config.bt_pet_name(n) == wanted for n in names if n)
+            if pinned or wanted:
+                names = [n for n in (adv_data.local_name, device.name) if n]
+                if pinned:
+                    match = str(device.address).lower() == pinned
+                else:
+                    match = any(config.bt_pet_name(n) == wanted for n in names)
+                # 0x3080…0x3083, depending on the Flipper's color
+                if not match and any(u.lower().startswith("0000308") for u in adv_data.service_uuids):
+                    others.add(names[0] if names else str(device.address))
+                return match
             # Primary: 0xFEAF is broadcast in every Flipper advertisement packet.
             if adv_uuid in [u.lower() for u in adv_data.service_uuids]:
                 return True
@@ -117,6 +168,12 @@ class BtTransport(Transport):
         )
         if device is None:
             log.warning("BT: Flipper not found — is Bluetooth enabled and advertising?")
+            if others:
+                log.warning(
+                    "BT: ignored %s, because only %s is accepted. If one of them is yours, connect "
+                    "it once over USB or set its full name as bluetoothName / FLIPPER_BT_NAME.",
+                    ", ".join(sorted(others)), pinned or repr(name_prefix),
+                )
             return False
 
         log.info("BT: found %s (%s)", device.name, device.address)
@@ -149,6 +206,8 @@ class BtTransport(Transport):
         mtu = getattr(self._client, "mtu_size", 23)
         log.info("BT: negotiated MTU=%d  (write chunk=%d)", mtu, max(1, min(mtu - 3, config.BT_WRITE_CHUNK)))
 
+        self._closed = False
+        self._rx_buf.clear()
         try:
             await self._client.start_notify(self._tx_uuid, self._on_notify)
         except Exception as e:
@@ -157,10 +216,55 @@ class BtTransport(Transport):
             self._client = None
             return False
 
-        self._closed = False
-        self._rx_buf.clear()
+        if not await self._wait_for_answer():
+            # Claude Buddy restarts the Flipper's Bluetooth when it opens, so a
+            # drop is worth one immediate retry.  Otherwise it is closed.
+            dropped = self._closed
+            if not dropped or self._dropped_before:
+                self._not_before = asyncio.get_running_loop().time() + config.BT_UNANSWERED_PAUSE
+            self._dropped_before = dropped
+            log.info("BT: no answer from Claude Buddy on %s — is it open?", device.name)
+            await self.aclose()
+            return False
+
+        self._answered = True
+        self._dropped_before = False
         log.info("BT: connected to %s", device.name)
         return True
+
+    async def _wait_for_answer(self) -> bool:
+        """Ping until the app says hello/pong, which stays in the buffer."""
+        first_time = sys.platform == "darwin" and not self._answered
+        timeout = config.BT_PAIRING_TIMEOUT if first_time else config.BT_ANSWER_TIMEOUT
+
+        async def wait() -> bool:
+            ping_at = 0.0
+            loop = asyncio.get_running_loop()
+            while not self._closed:
+                self._rx_event.clear()
+                for line in bytes(self._rx_buf).split(b"\n")[:-1]:
+                    msg = protocol.decode(line)
+                    if msg and msg.get("t") in ("hello", "pong"):
+                        return True
+                if loop.time() >= ping_at:
+                    await self.write(protocol.ping_msg())
+                    ping_at = loop.time() + 2
+                try:
+                    await asyncio.wait_for(self._rx_event.wait(), max(0.05, ping_at - loop.time()))
+                except asyncio.TimeoutError:
+                    pass
+            return False
+
+        try:
+            return await asyncio.wait_for(wait(), timeout)
+        except asyncio.TimeoutError:
+            return False
+        except asyncio.CancelledError:  # shutting down: do not leave the link behind
+            await self.aclose()
+            raise
+        except Exception as e:  # the link went away under a write
+            log.debug("BT: no answer: %r", e)
+            return False
 
     async def readline(self) -> bytes:
         """Block until a complete \\n-terminated line arrives via BLE notify."""

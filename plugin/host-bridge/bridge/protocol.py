@@ -25,7 +25,7 @@ def decode(line: bytes) -> dict | None:
         msg = json.loads(line)
         if isinstance(msg, dict) and "t" in msg:
             return msg
-    except json.JSONDecodeError:
+    except ValueError:  # not JSON, or not even text (stock firmware over BLE)
         pass
     return None
 

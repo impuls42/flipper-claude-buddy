@@ -56,14 +56,17 @@ class Daemon:
         if msg_type == "hello":
             bt_name = data.get("bt", "")
             log.info("Flipper connected: fw=%s bt=%s", data.get("fw", "?"), bt_name or "?")
-            if bt_name and config.BT_NAME_CACHE:
+            # From now on only the remembered Flipper is accepted over BLE, so
+            # never learn the name from a BLE link: it may be a stranger's.
+            learn = bool(bt_name) and self.serial.is_own_flipper
+            if learn and config.BT_NAME_CACHE:
                 try:
                     with open(config.BT_NAME_CACHE, "w") as f:
                         f.write(bt_name)
                     log.info("Cached BT name: %s", bt_name)
                 except Exception as e:
                     log.warning("Failed to cache BT name: %s", e)
-            if bt_name:
+            if learn:
                 _save_bt_name_to_plugin_config(bt_name)
             # Flipper app just (re)started — cancel any pending permission request
             if self._perm_future and not self._perm_future.done():

@@ -9,6 +9,10 @@ class Transport(ABC):
     # True if button presses are turned into keystrokes on the other side
     types_itself = False
 
+    # True if whatever is connected is certainly the user's own Flipper, so that
+    # its name may be remembered.  Over BLE it could be a stranger's.
+    is_own_flipper = False
+
     @abstractmethod
     async def connect(self) -> bool:
         """Open the connection. Returns True on success."""

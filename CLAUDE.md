@@ -30,7 +30,7 @@ python3 -m bridge --transport ble   # BLE only
 python3 -m bridge --transport usb   # USB only
 
 # Key environment overrides
-FLIPPER_BT_NAME="Flipper"          # BLE device name prefix
+FLIPPER_BT_NAME="Pixelo"           # connect over BLE to this Flipper only (full name)
 FLIPPER_TRANSPORT=ble              # force BLE
 FLIPPER_LOG_LEVEL=debug            # verbose logs
 ```
