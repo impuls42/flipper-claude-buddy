@@ -33,7 +33,9 @@ final class Typist {
         case "yes":
             if let pid = target(m.type) { text("yes", pid); usleep(50_000); again(pid) { key(36, [], $0) } }
         case "cmd":
-            guard let label = m.data["text"] as? String, !label.isEmpty, let pid = target(m.type) else { return }
+            // The menu comes from the bridge, so a label could hide a line break
+            // that sends the text instead of leaving it for review.
+            guard let label = m.data["text"] as? String, !label.isEmpty, Self.isPlain(label), let pid = target(m.type) else { return }
             text((fullCommands[label] ?? label) + " ", pid)
         case "voice":
             if let pid = target(m.type) { toggleDictation(pid) }
@@ -52,9 +54,13 @@ final class Typist {
         fullCommands = [:]
         for case let (label, full as String) in map
         where label.count == 26 && full.hasPrefix(label) && full.count <= 200
-            && !full.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }) {
+            && Self.isPlain(full) {
             fullCommands[label] = full
         }
+    }
+
+    private static func isPlain(_ s: String) -> Bool {
+        !s.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) }
     }
 
     func reset() { stopSpace(); fullCommands = [:] }

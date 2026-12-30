@@ -47,6 +47,31 @@ struct Message {
     }
 }
 
+/// When to try Bluetooth again.
+struct BleBackoff {
+    enum Result { case answered, dropped, noAnswer }
+    private var last = Result.answered
+    private var unanswered = 0
+
+    /// `paired`: Claude Buddy has answered this Mac before.
+    mutating func pause(after r: Result, paired: Bool) -> TimeInterval {
+        defer { last = r }
+        switch r {
+        case .answered:
+            unanswered = 0
+            return 3
+        case .dropped:
+            // Claude Buddy restarts the Flipper's Bluetooth when it opens, so
+            // look again soon, but do not keep hammering a link that drops.
+            return last == .dropped ? 30 : 3
+        case .noAnswer:
+            unanswered += 1
+            // Without pairing every attempt brings up a PIN request.
+            return paired ? 30 : min(30 * pow(2, Double(unanswered - 1)), 120)
+        }
+    }
+}
+
 /// Splits a byte stream into lines, without the newline.
 struct LineBuffer {
     private(set) var rest = Data()

@@ -5,6 +5,8 @@ import Foundation
 protocol Link: AnyObject {
     var via: String { get }
     var rssi: Int? { get }
+    /// Call once the link is registered: it may fail, and report `down`, right away.
+    func start()
     func send(_ line: Data)
     func close()
 }
@@ -41,6 +43,9 @@ final class SerialLink: Link {
         s.setCancelHandler { tcflush(fd, TCIOFLUSH); _ = ioctl(fd, TIOCNXCL); Darwin.close(fd) }
         source = s
         s.resume()
+    }
+
+    func start() {
         send(Message.encode("ping"))
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             if let self, !self.isUp { self.close() }
@@ -105,13 +110,19 @@ final class BleLink: NSObject, Link, CBCentralManagerDelegate, CBPeripheralDeleg
     private var isUp = false
     private var closed = false
     private var hello: Timer?
+    private let patience: TimeInterval
+    /// How the attempt ended; decides when to try again.
+    private(set) var result = BleBackoff.Result.dropped
 
-    init(name: String, events: LinkEvents) {
+    /// `pairing`: the PIN may still have to be typed, so allow time for that.
+    init(name: String, pairing: Bool, events: LinkEvents) {
         wantedName = petName(name)
+        patience = pairing ? 60 : 15
         self.events = events
         super.init()
-        central = CBCentralManager(delegate: self, queue: .main)
     }
+
+    func start() { central = CBCentralManager(delegate: self, queue: .main) }
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
         guard !closed else { return }
@@ -130,9 +141,10 @@ final class BleLink: NSObject, Link, CBCentralManagerDelegate, CBPeripheralDeleg
         peripheral = p
         p.delegate = self
         c.connect(p)
-        // Long enough to type the PIN on the first connection.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
-            if let self, !self.isUp { self.close() }
+        // With Claude Buddy closed, this is the stock firmware, which never
+        // answers.  Free the Flipper's only connection for other devices.
+        DispatchQueue.main.asyncAfter(deadline: .now() + patience) { [weak self] in
+            if let self, !self.isUp, !self.closed { self.result = .noAnswer; self.close() }
         }
     }
 
@@ -152,7 +164,7 @@ final class BleLink: NSObject, Link, CBCentralManagerDelegate, CBPeripheralDeleg
     }
 
     func peripheral(_ p: CBPeripheral, didUpdateNotificationStateFor ch: CBCharacteristic, error: Error?) {
-        guard error == nil else { log("bluetooth: pairing failed"); return close() }
+        guard error == nil else { log("bluetooth: pairing failed"); result = .noAnswer; return close() }
         ping()
         hello = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.ping() }
     }
@@ -166,6 +178,7 @@ final class BleLink: NSObject, Link, CBCentralManagerDelegate, CBPeripheralDeleg
                 events.line(self, line)
             } else if let m = Message(line), m.type == "hello" || m.type == "pong" {
                 isUp = true
+                result = .answered
                 hello?.invalidate()
                 p.readRSSI()
                 events.up(self, line)
@@ -203,7 +216,7 @@ final class BleLink: NSObject, Link, CBCentralManagerDelegate, CBPeripheralDeleg
         guard !closed else { return }
         closed = true
         hello?.invalidate()
-        if central.state == .poweredOn {
+        if let central, central.state == .poweredOn {
             central.stopScan()
             if let p = peripheral { central.cancelPeripheralConnection(p) }
         }

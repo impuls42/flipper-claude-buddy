@@ -52,6 +52,11 @@ final class Helper {
     private var link: Link?              // Claude Buddy has answered on this one
     private var trying: [Link] = []      // still waiting for an answer
     private var bleRetry = Date.distantPast
+    private var bleBackoff = BleBackoff()
+    private var paired: Bool {  // only affects waiting times
+        get { UserDefaults.standard.bool(forKey: "paired") }
+        set { UserDefaults.standard.set(newValue, forKey: "paired") }
+    }
     private var lastClient = Date()
 
     func start() {
@@ -136,10 +141,15 @@ final class Helper {
             // On the cable the app uses USB.  Bluetooth would only find the
             // firmware's own service, which never answers.
             trying.filter { $0.via == "ble" }.forEach { $0.close() }
-            if !trying.contains(where: { $0.via == "usb" }), let l = SerialLink(path: port, events: ev) { trying.append(l) }
+            if !trying.contains(where: { $0.via == "usb" }), let l = SerialLink(path: port, events: ev) {
+                trying.append(l)
+                l.start()
+            }
         } else if trying.isEmpty, Date() > bleRetry {
             #if !TESTING
-            trying.append(BleLink(name: flipperName, events: ev))
+            let l = BleLink(name: flipperName, pairing: !paired, events: ev)
+            trying.append(l)
+            l.start()
             #endif
         }
     }
@@ -148,6 +158,7 @@ final class Helper {
         trying.removeAll { $0 === l }
         guard link == nil, let client else { return l.close() }
         link = l
+        if l.via == "ble", !paired { paired = true }
         trying.forEach { $0.close() }
         log("Flipper connected over \(l.via)")
         client.send(Message.encode("link", ["up": true, "via": l.via]))
@@ -156,7 +167,7 @@ final class Helper {
 
     private func linkDown(_ l: Link) {
         trying.removeAll { $0 === l }
-        if l.via == "ble" { bleRetry = Date().addingTimeInterval(3) }
+        if let b = l as? BleLink { bleRetry = Date().addingTimeInterval(bleBackoff.pause(after: b.result, paired: paired)) }
         guard link === l else { return }
         link = nil
         log("Flipper disconnected")
