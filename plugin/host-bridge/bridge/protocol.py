@@ -1,6 +1,7 @@
 """JSON protocol for Flipper <-> Host Bridge communication."""
 
 import json
+import re
 import time
 import unicodedata
 import uuid
@@ -23,11 +24,13 @@ _CYRILLIC = dict(zip(
 
 
 def exact_text(text: object) -> str:
-    """For approvals: what the font cannot show becomes "?", never a look-alike
-    and never nothing, so that the text cannot pass for a different command."""
-    lines = str(text or "").replace("\r\n", "\n").replace("\t", " ").split("\n")
+    """For approvals: what the screen cannot show exactly becomes "?", never a
+    look-alike and never nothing, so that the text cannot pass for a different
+    command.  That includes tabs and repeated spaces, which look like one space.
+    Line breaks and indentation stay."""
+    lines = str(text or "").replace("\r\n", "\n").strip("\n").split("\n")
     shown = ("".join(ch if ch.isascii() and ch.isprintable() else "?" for ch in line) for line in lines)
-    return "\n".join(line for line in (" ".join(x.split()) for x in shown) if line)
+    return "\n".join(re.sub(r"(?<=\S)  +", lambda m: " " + "?" * (len(m[0]) - 1), line) for line in shown)
 
 
 def flipper_text(text: object, limit: int, keep_lines: bool = False) -> str:
@@ -114,10 +117,10 @@ def cmdmap_msg(full_commands: dict[str, str]) -> bytes:
     return encode("cmdmap", full_commands)
 
 
-def perm_msg(tool: str, detail: str = "", about: str = "", length: int = 0) -> bytes:
+def perm_msg(tool: str, detail: str = "", about: str = "", length: int = 0, id: str = "") -> bytes:
     """detail: the exact command or target.  about: Claude's own words on it, shown
     only after the detail and only if there is room.  length: of the whole detail,
-    if the hook sent just its beginning."""
+    if the hook sent just its beginning.  id: comes back with the answer."""
     d: dict = {"tool": flipper_text(tool, TITLE_MAX)}
     shown = exact_text(detail)
     missing = max(0, length - len(detail))
@@ -134,4 +137,6 @@ def perm_msg(tool: str, detail: str = "", about: str = "", length: int = 0) -> b
             shown += f"\n({flipper_text(about, room)})"
     if shown:
         d["detail"] = shown
+    if id:
+        d["id"] = id
     return encode("perm", d)

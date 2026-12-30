@@ -2,7 +2,8 @@
 """What the Flipper shows: turns hook payloads into a short title and a body.
 
 Imported by the Python hooks, and run as a command by hooks.json and the shell
-hooks:  screen.py prompt|step|message|stop|stop-failure|ended|interrupt|task|start < payload
+hooks:  screen.py prompt|step|message|stop|stop-failure|ended|session-end|
+        interrupt|task|start < payload
 The bridge converts the text to what the Flipper's font can show and cuts it to
 length, so nothing here needs to count characters precisely.
 """
@@ -139,9 +140,9 @@ def call_key(data: dict) -> str:
     return hashlib.sha256(json.dumps(call, sort_keys=True).encode()).hexdigest()
 
 
-def permission(tool: str, data: dict) -> tuple[str, str, str]:
+def permission(tool: str, data: dict, server: object = None) -> tuple[str, str, str]:
     """What is about to be allowed: a title, the exact command or target, and
-    how Claude describes it."""
+    how Claude describes it.  server: the payload's mcp_server object."""
     if tool == "Bash":
         return "Run command", "$ " + str(data.get("command") or "").strip(), first(data, "description")
     if tool in ("Edit", "MultiEdit", "Write", "NotebookEdit", "Read"):
@@ -150,9 +151,15 @@ def permission(tool: str, data: dict) -> tuple[str, str, str]:
         return "Start this plan?", "", plain(data.get("plan"))
     if tool in ("WebFetch", "WebSearch"):
         return tool, str(data.get("url") or data.get("query") or ""), ""
-    name = re.sub(r"[_-]+", " ", tool.split("__")[-1]).strip() if tool.startswith("mcp__") else tool
     values = "; ".join(f"{k}: {v if isinstance(v, str) else json.dumps(v)}" for k, v in data.items())
-    return name[:1].upper() + name[1:], values, ""
+    if not tool.startswith("mcp__"):
+        return tool, values, ""
+    # Several servers can offer a tool of the same name
+    _, where, name = (tool.split("__", 2) + ["", ""])[:3]
+    if isinstance(server, dict) and server.get("name"):
+        where = str(server["name"])
+    name = re.sub(r"[_-]+", " ", name or tool).strip()
+    return name[:1].upper() + name[1:], f"on {where}\n{values}".strip(), ""
 
 
 def failure(tool: str, data: dict, error: str) -> tuple[str, str]:
@@ -160,6 +167,13 @@ def failure(tool: str, data: dict, error: str) -> tuple[str, str]:
     reason = next((x for x in lines if x and not x.startswith("Exit code")), "")
     what = (step(tool, data) or (tool, ""))[1]
     return "Failed", ": ".join(p for p in (what, reason) if p) or tool
+
+
+def agents_running(data: dict) -> bool:
+    """At the end of a turn: whether subagents go on in the background."""
+    tasks = data.get("background_tasks")
+    return any(isinstance(t, dict) and t.get("type") in ("subagent", "teammate", "workflow")
+               for t in (tasks if isinstance(tasks, list) else []))
 
 
 def finished(message: str, background: object = None) -> tuple[str, str]:
@@ -211,11 +225,13 @@ def main() -> None:
             send("notify", "Interrupted", "", sound="interrupt", vibro=True, ended=session)
         else:
             title, body = finished(str(data.get("last_assistant_message") or ""), data.get("background_tasks"))
-            send("notify", title, body, sound="success", vibro=True, ended=session)
+            send("notify", title, body, sound="success", vibro=True, ended=session, agents_running=agents_running(data))
     elif event == "stop-failure":
         send("notify", "API error", first(data, "last_assistant_message", "error"), sound="error", vibro=True, ended=session)
     elif event == "ended":  # without a text, because the notify skill has set the screen
-        send("turn_ended", ended=session)
+        send("turn_ended", ended=session, agents_running=agents_running(data))
+    elif event == "session-end":
+        send("turn_ended", ended=session, gone=True)
     elif event == "start":
         how = {"startup": "New session", "resume": "Resumed", "clear": "Cleared", "compact": "Compacted"}
         what = how.get(str(data.get("source")), "Connected")

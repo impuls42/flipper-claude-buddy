@@ -31,6 +31,8 @@ RAW_REASON=$(echo "$PAYLOAD" | python3 -c 'import json, sys; print(json.load(sys
 SESSION_ID=$(echo "$PAYLOAD" | flipper_session_id)
 
 rm -f "$SESSIONS_DIR/$SESSION_ID"
+# Nobody waits for this session's approval requests any more
+[ -S "$SOCKET" ] && echo "$PAYLOAD" | python3 "$SCRIPT_DIR/screen.py" session-end >/dev/null 2>&1
 live_sessions() { ls -1 "$SESSIONS_DIR" 2>/dev/null | wc -l | tr -d ' '; }
 COUNT=$(live_sessions)
 

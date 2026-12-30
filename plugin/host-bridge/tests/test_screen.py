@@ -52,9 +52,17 @@ class Texts(unittest.TestCase):
 
     def test_permission_never_shows_a_different_command(self):
         for command, shown in (("rm -rf build\u5907\u4efd", "$ rm -rf build??"), ("rm -rf c\u0430che", "$ rm -rf c?che"),   # Cyrillic a
-                               ("echo a\u200bb\u2014c", "$ echo a?b?c"), ("a\x1bb\r\nc\td", "$ a?b\nc d")):
+                               ("echo a\u200bb\u2014c", "$ echo a?b?c"), ("a\x1bb\r\nc\td", "$ a?b\nc?d"),
+                               ('rm -rf "My  Files"', '$ rm -rf "My ?Files"'), ("a   b", "$ a ??b"),
+                               ("if x:\n    y\n\nz", "$ if x:\n    y\n\nz")):
             with self.subTest(command=command):
                 self.assertEqual(sent(protocol.perm_msg(*screen.permission("Bash", {"command": command})))["detail"], shown)
+
+    def test_an_mcp_request_names_its_server(self):
+        for server, where in (({"name": "Production storage", "source": "user"}, "Production storage"), (None, "prod")):
+            asked = screen.permission("mcp__prod__delete_file", {"path": "/a"}, server)
+            self.assertEqual(sent(protocol.perm_msg(*asked)), {"tool": "Delete file", "detail": f"on {where}\npath: /a"})
+        self.assertEqual(screen.permission("mcp__x__ping", {})[:2], ("Ping", "on x"))
 
     def test_a_plan_is_prose(self):
         asked = screen.permission("ExitPlanMode", {"plan": "# \u041f\u043b\u0430\u043d\n1. One\n2. Two"})
@@ -114,67 +122,132 @@ class Order(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.d.serial.shown(), [("notify", "Subagent done"), ("notify", "Done")])
 
     async def ask(self, **kw):
-        kw = {"session": "A", "key": "call-1", "at": 5.0, "about": "List files", **kw}
-        task = asyncio.create_task(self.do("permission_request", tool="Run command", detail="ls", **kw))
-        while not self.d._perm_pending(): await asyncio.sleep(0)
+        """A request that the Flipper shows"""
+        n = len(self.d.serial.lines)
+        kw = {"tool": "Run command", "detail": "ls", "session": "A", "key": "call-1", "at": 5.0, "about": "List files", **kw}
+        task = asyncio.create_task(self.do("permission_request", **kw))
+        while len(self.d.serial.lines) == n and not task.done(): await asyncio.sleep(0)
         return task
+
+    async def press(self, allow=True, **kw):
+        await self.d._handle_flipper_msg({"t": "perm_resp", "d": {"allow": allow, "always": False, "esc": False, **kw}})
+
+    def last(self): return self.d.serial.shown()[-1]
+    def text(self): return [self.d.serial.lines[-1]["d"].get(k) for k in ("text", "sub")]
+    NOTE = ["Approve on the Mac", "Run command: List files"]
 
     async def test_steps_do_not_cover_a_permission_request(self):
         task = await self.ask()
         self.assertEqual((await self.do("display", text="Running", at=1.0))["status"], "held")
         self.assertEqual(self.d.serial.shown(), [("perm", "Run command")])
-        self.d._perm_future.set_result({"allow": True, "always": False})
-        self.assertTrue((await task)["allowed"])
-        self.assertEqual(self.d.serial.shown()[-1], ("status", "Running"))
+        await self.press()
+        self.assertTrue((await task)["allowed"]); self.assertEqual(self.last(), ("status", "Running"))
+
+    async def test_other_texts_wait_until_the_question_is_answered(self):
+        task = await self.ask()
+        await self.do("notify", text="Done", subtext="Tests pass.", ended="B", sound="success", at=6.0)
+        self.assertEqual(self.last(), ("notify", ""))            # heard, not shown
+        await self.press(); self.assertTrue((await task)["allowed"])
+        self.assertEqual(self.text(), ["Done", "Tests pass."])
+
+    async def test_a_denied_command_is_not_shown_as_running(self):
+        await self.do("display", text="Running", at=1.0)
+        task = await self.ask(); await self.press(allow=False)
+        self.assertFalse((await task)["allowed"])
+        self.assertEqual(self.d.serial.lines[-1]["d"], {"line1": "Denied", "line2": "Run command: List files"})
+
+    async def test_an_answer_counts_only_for_its_own_request(self):
+        first = await self.ask(); old = self.d.serial.lines[-1]["d"]["id"]
+        await self.do("tool_done", key="call-1"); await first
+        second = await self.ask(key="call-2"); new = self.d.serial.lines[-1]["d"]["id"]
+        self.assertNotEqual(old, new)
+        await self.press(id=old); await asyncio.sleep(0.01); self.assertFalse(second.done())
+        await self.press(id=new); self.assertTrue((await second)["allowed"])
+
+    async def test_a_second_request_is_not_shown_as_running(self):
+        first = await self.ask()
+        await self.do("display", text="Running", subtext="Deploy", session="B", at=5.5)
+        second = await self.ask(session="B", key="call-2", about="Deploy", at=5.6)
+        self.assertEqual((await second)["status"], "busy")
+        await self.press(); await first
+        self.assertEqual(self.text(), ["Approve on the Mac", "Run command: Deploy"])
+        await self.do("tool_done", key="call-2", sound="cmd")   # approved there
+        self.assertEqual(self.last(), ("status", "Running"))
 
     async def test_answering_on_the_mac_clears_the_request(self):
         await self.do("display", text="Running", at=1.0)
         task = await self.ask()
         await self.do("tool_done", key="call-1", sound="cmd")
-        self.assertEqual((await task)["status"], "ask")
-        self.assertEqual(self.d.serial.shown()[-1], ("status", "Running"))
+        self.assertEqual((await task)["status"], "ask"); self.assertEqual(self.last(), ("status", "Running"))
 
     async def test_an_answered_request_never_stays_on_the_screen(self):
-        # Nothing to go back to: the last text was a failure, and subagents show no steps
-        await self.do("notify", text="Failed", at=1.0)
-        task = await self.ask(subagent=True)
-        await self.do("tool_done", key="call-1")            # a tool without a sound
-        await task
-        self.assertEqual(self.d.serial.shown()[-1], ("status", "Working"))
+        task = await self.ask(agent="s1")            # nothing to go back to
+        await self.do("tool_done", key="call-1")     # a tool without a sound
+        await task; self.assertEqual(self.last(), ("status", "Working"))
 
     async def test_what_shows_that_a_request_was_answered(self):
-        for what, event, settled in (
-            ("another tool", dict(action="tool_done", key="call-2", sound="cmd"), False),
-            ("a sound", dict(action="notify", sound="alert"), False),
-            ("new prompt", dict(action="display", text="Working on", session="A", prompt=True, at=6.0), True),
-            ("prompt elsewhere", dict(action="display", text="Working on", session="B", prompt=True, at=6.0), False),
-            ("Claude goes on", dict(action="display", text="Claude", session="A", message=True, at=9.0), True),
-            ("its text before the request", dict(action="display", text="Claude", session="A", message=True, at=5.2), False),
-            ("a step", dict(action="display", text="Running", session="A", at=6.0), False),
-            ("end of the turn", dict(action="notify", text="Done", ended="A", at=9.0), True),
+        main, sub = {}, {"agent": "s1"}
+        for what, asked, event, settled in (
+            ("another tool", main, dict(action="tool_done", key="call-2", sound="cmd"), False),
+            ("a sound", main, dict(action="notify", sound="alert"), False),
+            ("new prompt", main, dict(action="display", text="Working on", session="A", prompt=True, at=6.0), True),
+            ("prompt elsewhere", main, dict(action="display", text="Working on", session="B", prompt=True, at=6.0), False),
+            ("Claude goes on", main, dict(action="display", text="Claude", session="A", message=True, at=9.0), True),
+            ("its text before the request", main, dict(action="display", text="Claude", session="A", message=True, at=5.2), False),
+            ("a step", main, dict(action="display", text="Running", session="A", at=6.0), False),
+            ("end of the turn", main, dict(action="notify", text="Done", ended="A", at=9.0), True),
+            ("end of another turn", main, dict(action="notify", text="Done", ended="B", at=9.0), False),
+            ("end of the session", main, dict(action="turn_ended", ended="A", gone=True), True),
+            ("the subagent stops", sub, dict(action="notify", text="Subagent done", session="A", agent="s1", at=9.0), True),
+            ("another subagent stops", sub, dict(action="notify", text="Subagent done", session="A", agent="s2", at=9.0), False),
+            ("Claude goes on beside a subagent", sub, dict(action="display", text="Claude", session="A", message=True, at=9.0), False),
+            ("the turn ends with the subagent", sub, dict(action="notify", text="Done", ended="A", at=9.0), True),
+            ("the subagent outlives the turn", sub, dict(action="notify", text="Done", ended="A", agents_running=True, at=9.0), False),
         ):
             with self.subTest(what):
-                self.setUp(); task = await self.ask(); await self.do(**event); await asyncio.sleep(0.01)
+                self.setUp(); task = await self.ask(**asked); await self.do(**event); await asyncio.sleep(0.01)
                 self.assertEqual(task.done(), settled)
                 if settled:
-                    self.assertEqual(self.d.serial.shown()[-1][1], event["text"])
+                    self.assertEqual(self.last()[1], event.get("text", "Working")); self.assertEqual(self.d._left, [])
                 else:
-                    self.assertNotEqual(self.d.serial.shown()[-1][0], "status")
-                    self.d._perm_future.set_result({"allow": True, "always": False}); await task
+                    self.assertIn(self.last()[0:2], (("perm", "Run command"), ("notify", "")))
+                    await self.press(); await task
 
-    async def test_an_unanswered_request_is_not_shown_as_work(self):
+    async def test_a_background_subagent_that_asks_after_the_turn(self):
+        await self.do("notify", text="Done", ended="A", agents_running=True, at=1.0)
+        task = await self.ask(agent="s1")
+        await self.do("notify", text="Subagent done", session="A", agent="s1", at=9.0)
+        await task; self.assertEqual(self.text()[0], "Done")     # not the subagent's text
+
+    async def left_alone(self, **kw):
         real = asyncio.wait_for
-        for how in ("timeout", "other text"):
-            with self.subTest(how):
-                self.setUp(); await self.do("display", text="Running", at=1.0)
-                with mock.patch("bridge.daemon.asyncio.wait_for", lambda f, timeout: real(f, 0.05 if how == "timeout" else 5)):
-                    task = await self.ask()
-                    if how == "other text": await self.do("notify", text="Subagent done", session="A", at=6.0)
-                    await task
-                self.assertEqual(self.d.serial.lines[-1]["d"], {"sound": "alert", "vibro": True, "text": "Approve on the Mac",
-                                                                "sub": "Run command: List files"})
-                await self.do("tool_done", key="call-1", sound="cmd")   # approved there
-                self.assertIn(self.d.serial.shown()[-2], [("status", "Running"), ("status", "Working")])
+        with mock.patch("bridge.daemon.asyncio.wait_for", lambda f, timeout: real(f, 0.05)):
+            task = await self.ask(**kw)
+            return task
+
+    async def test_an_unanswered_request_is_left_to_the_mac(self):
+        await self.do("display", text="Running", at=1.0)
+        self.assertEqual((await (await self.left_alone()))["status"], "timeout")
+        self.assertEqual(self.text(), self.NOTE); self.assertEqual(self.d.serial.lines[-1]["d"]["sound"], "alert")
+        await self.do("tool_done", key="call-1", sound="cmd")    # approved there
+        self.assertEqual(self.last(), ("status", "Running")); self.assertEqual(self.d._left, [])
+
+    async def test_no_note_for_a_request_that_was_denied_on_the_mac(self):
+        # The subagent that asked stops, and then the turn: nothing waits any more
+        await self.do("display", text="Subagent", session="A", at=1.0)
+        await (await self.left_alone(agent="s1")); self.assertEqual(self.text(), self.NOTE)
+        await self.do("notify", text="Done", ended="A", at=9.0); self.assertEqual(self.text()[0], "Done")
+        await self.do("tool_done", key="other", sound="cmd"); self.assertEqual(self.d._left, [])
+        # Claude goes on to another tool without a word
+        task = await self.left_alone(session="B", key="call-2", at=10.0)
+        await self.do("display", text="Reading", session="B", at=13.0); await task
+        self.assertEqual(self.last(), ("status", "Reading"))
+
+    async def test_a_restarted_app_shows_what_waits(self):
+        task = await self.ask()
+        with mock.patch.object(self.d, "_load_commands", return_value=[]), mock.patch.object(self.d.serial, "is_own_flipper", False, create=True):
+            await self.d._handle_flipper_msg({"t": "hello", "d": {}})
+        self.assertEqual((await task)["status"], "no_flipper"); self.assertEqual(self.text(), self.NOTE)
 
     async def test_a_turn_that_ends_without_a_text_is_over_too(self):
         await self.do("display", text="Working on", session="A", at=1.0)
@@ -182,13 +255,6 @@ class Order(unittest.IsolatedAsyncioTestCase):
         await self.do("turn_ended", ended="A")
         await self.do("display", text="Claude", session="A", message=True, at=2.0)
         self.assertEqual(self.d.serial.shown()[-1], ("notify", "Build failed"))
-
-    async def test_a_finished_turn_is_not_covered_after_a_request(self):
-        await self.do("display", text="Running", at=1.0)
-        task = await self.ask()
-        await self.do("notify", text="Done", ended="A", at=2.0)
-        await task
-        self.assertEqual(self.d.serial.shown()[-1], ("notify", "Done"))
 
 
 class HookScripts(unittest.TestCase):
@@ -251,7 +317,7 @@ class HookScripts(unittest.TestCase):
     def test_a_tool_result_matches_its_request(self):
         call = {"session_id": "A", "tool_name": "Bash", "tool_input": {"command": "x" * 30000, "description": "Long"}}
         self.run_hook("PermissionRequest", call, 1); asked = self.got[0]
-        self.assertEqual((asked["length"], len(asked["detail"]), asked["session"], asked["subagent"]), (30002, 2000, "A", False))
+        self.assertEqual((asked["length"], len(asked["detail"]), asked["session"], asked["agent"]), (30002, 2000, "A", ""))
         for event in ("PostToolUse", "PostToolUseFailure"):
             self.run_hook(event, call, 1); self.assertEqual(self.got[0]["key"], asked["key"])
 
@@ -264,6 +330,15 @@ class HookScripts(unittest.TestCase):
         with mock.patch("tempfile.TemporaryDirectory", with_flag):
             self.run_hook("Stop", {"session_id": "A"}, 1)
         self.assertEqual((self.got[0]["action"], self.got[0]["ended"]), ("turn_ended", "A"))
+        for tasks, running in (([], False), ([{"type": "shell"}], False), ([{"type": "subagent"}], True)):
+            self.run_hook("Stop", {"session_id": "A", "background_tasks": tasks}, 1); self.assertEqual(self.got[0]["agents_running"], running)
+        self.run_hook("SessionEnd", {"session_id": "A", "reason": "clear"}, 1); self.assertTrue(self.got[0]["gone"])
+
+    def test_a_subagent_is_recognised(self):
+        who = {"session_id": "A", "agent_id": "s1", "agent_type": "Explore"}
+        self.run_hook("PermissionRequest", {**who, "tool_name": "mcp__a__b", "tool_input": {}, "mcp_server": {"name": "Files"}}, 1)
+        self.assertEqual((self.got[0]["agent"], self.got[0]["detail"]), ("s1", "on Files"))
+        self.run_hook("SubagentStop", who, 1); self.assertEqual(self.got[0]["agent"], "s1")
 
     def test_a_question_is_not_offered_as_yes_or_no(self):
         shown, out = self.run_hook("PermissionRequest", {"tool_name": "AskUserQuestion", "tool_input": {"questions": []}})

@@ -41,13 +41,13 @@ def main():
         # Needs an answer, not a yes or no.  screen.py shows the question.
         sys.exit(0)
 
-    title, detail, about = permission(tool_name_raw, tool_input)
+    title, detail, about = permission(tool_name_raw, tool_input, hook_input.get("mcp_server"))
 
     try:
         result = send_to_bridge({
             "tool": title, "detail": detail[:DETAIL_MAX], "length": len(detail), "about": about[:DETAIL_MAX],
             "key": call_key(hook_input), "session": str(hook_input.get("session_id") or ""),
-            "subagent": bool(hook_input.get("agent_id")), "at": STARTED,
+            "agent": str(hook_input.get("agent_id") or ""), "at": STARTED,
         })
     except Exception:
         # Bridge error — fall back to normal permission dialog

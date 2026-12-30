@@ -94,6 +94,7 @@ typedef struct {
     char tool[PROTOCOL_MAX_FIELD_LEN];
     char detail[PROTOCOL_MAX_BODY_LEN]; // wrapped and scrolled in the draw callback
     TextScroll scroll;
+    uint32_t shown_at;    // tick when this request replaced what was on the screen
     uint8_t anim_frame;
     uint8_t mode;         // 0 = once, 1 = always (persists across requests)
     bool allow_always;    // show the Once/Always toggle (Bridge only — the

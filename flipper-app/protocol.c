@@ -150,6 +150,7 @@ bool protocol_parse(const char* json_line, ProtocolMessage* msg) {
     case MsgTypePerm:
         json_get_string(d_start, "tool", msg->text, sizeof(msg->text));
         json_get_string(d_start, "detail", msg->text2, sizeof(msg->text2));
+        json_get_string(d_start, "id", msg->perm_id, sizeof(msg->perm_id));
         break;
     case MsgTypePing:
         {
@@ -255,11 +256,13 @@ int protocol_build_shift_tab(char* buf, int buf_size) {
     return build_simple(buf, buf_size, "shift_tab");
 }
 
-int protocol_build_perm_resp(char* buf, int buf_size, bool allow, bool always, bool esc) {
+int protocol_build_perm_resp(
+    char* buf, int buf_size, const char* id, bool allow, bool always, bool esc) {
     if(!buf || buf_size <= 0) return 0;
     return snprintf(
         buf, buf_size,
-        "{\"v\":1,\"t\":\"perm_resp\",\"d\":{\"allow\":%s,\"always\":%s,\"esc\":%s}}\n",
+        "{\"v\":1,\"t\":\"perm_resp\",\"d\":{\"id\":\"%s\",\"allow\":%s,\"always\":%s,\"esc\":%s}}\n",
+        id ? id : "",
         allow ? "true" : "false",
         always ? "true" : "false",
         esc ? "true" : "false");

@@ -16,7 +16,7 @@ def main():
     said = plain(data.get("last_assistant_message"))
     # alert: single blip + cyan flash, does NOT clear the working indicator
     send("notify", "Subagent done", said or str(data["agent_type"]), sound="alert", vibro=False,
-         session=str(data.get("session_id") or ""))
+         session=str(data.get("session_id") or ""), agent=str(data.get("agent_id") or ""))
 
 
 if __name__ == "__main__":

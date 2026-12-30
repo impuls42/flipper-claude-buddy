@@ -451,15 +451,22 @@ static int wrap_text(
 // Copies the next line that fits max_width into out (font must be set).
 // Returns where the following line starts, or NULL at the end of the text.
 static const char* next_line(Canvas* canvas, const char* p, int max_width, char* out, int out_size) {
-    while(*p == ' ') p++;
-    if(*p == '\0') return NULL;
+    out[0] = '\0';
+    // Also for a caller that goes on after the end: another thread can change the
+    // text between counting its lines and drawing them.
+    if(!p || *p == '\0') return NULL;
     int width = 0;
-    int space = 0; // length up to the last space that fits
+    int space = 0; // length up to the last space that fits, not counting indentation
     int len = 0;
+    bool word = false;
     while(p[len] && p[len] != '\n' && len < out_size - 1) {
         width += (int)canvas_glyph_width(canvas, (uint8_t)p[len]);
         if(width > max_width) break;
-        if(p[len] == ' ') space = len;
+        if(p[len] != ' ') {
+            word = true;
+        } else if(word) {
+            space = len;
+        }
         len++;
     }
     int cut = len;
@@ -484,6 +491,7 @@ static int count_lines(Canvas* canvas, const char* text, int max_width) {
 #define TEXT_X_FULL  1  // without it
 #define SCROLL_PAUSE 20 // ticks of 150 ms at the start and at the end
 #define SCROLL_STEP  11 // ticks per line, a comfortable reading speed
+#define PERM_GUARD_MS 700 // a new request ignores OK for this long
 #define SCROLL_GUARD 7  // ticks after reaching the end before a button acts normally
 
 static void scroll_reset(TextScroll* s) {
@@ -1540,7 +1548,10 @@ static bool perm_input(InputEvent* event, void* context) {
     if(event->key == InputKeyOk) {
         PermModel* m = view_get_model(ui->perm_view);
         uint8_t mode = m->mode;
+        bool unread = furi_get_tick() - m->shown_at < furi_ms_to_ticks(PERM_GUARD_MS);
         view_commit_model(ui->perm_view, false);
+        /* Meant for the previous screen: nobody reads a request this fast. */
+        if(unread) return true;
         if(ui->event_callback) {
             ui->event_callback(
                 mode ? UiEventPermAlways : UiEventPermAllow, NULL, ui->event_context);
@@ -1796,6 +1807,7 @@ void ui_show_permission(UiState* ui, const char* tool, const char* detail, bool 
        strncmp(m->tool, tool, sizeof(m->tool) - 1) != 0 ||
        strncmp(m->detail, detail, sizeof(m->detail) - 1) != 0) {
         scroll_reset(&m->scroll);
+        m->shown_at = furi_get_tick();
     }
     strlcpy(m->tool, tool, sizeof(m->tool));
     strlcpy(m->detail, detail, sizeof(m->detail));

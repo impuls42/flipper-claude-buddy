@@ -82,7 +82,9 @@ int protocol_build_space_down(char* buf, int buf_size);
 int protocol_build_space_up(char* buf, int buf_size);
 int protocol_build_down(char* buf, int buf_size);
 int protocol_build_pong(char* buf, int buf_size);
-int protocol_build_perm_resp(char* buf, int buf_size, bool allow, bool always, bool esc);
+/* id: from the request, so that a late answer cannot count for the next one. */
+int protocol_build_perm_resp(
+    char* buf, int buf_size, const char* id, bool allow, bool always, bool esc);
 int protocol_build_interrupt(char* buf, int buf_size);
 int protocol_build_backspace(char* buf, int buf_size);
 int protocol_build_yes(char* buf, int buf_size, bool cmd);
