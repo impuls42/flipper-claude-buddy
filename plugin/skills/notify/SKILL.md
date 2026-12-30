@@ -28,7 +28,8 @@ echo '{"action":"notify","sound":"SOUND","vibro":VIBRO,"text":"TITLE","subtext":
 
 - `SOUND` — one of the sound names below
 - `VIBRO` — `true` to vibrate, `false` for silent
-- `TITLE` / `SUBTITLE` — up to 20 characters each; omit or leave empty if not needed
+- `TITLE` — up to 20 characters; omit or leave empty if not needed
+- `SUBTITLE` — a sentence or two, up to 300 characters; about 80 fit on the screen, longer text scrolls
 
 ## Sound reference
 
@@ -77,7 +78,8 @@ echo '{"action":"notify","sound":"alert","vibro":false,"text":"Thinking...","sub
 
 ## Rules
 
-- Keep text under 20 characters per line
+- Say what happened, not only that something did: "Build failed" / "daemon.py line 42: missing import"
+- Write valid JSON: escape quotes and backslashes in the text, and do not break lines
 - Use `success` for completions, `error` for failures, `alert` for information
 - Use `vibro: true` for important notifications that need immediate attention
 - Sounds marked "persistent" leave the LED on until the next notification resets it

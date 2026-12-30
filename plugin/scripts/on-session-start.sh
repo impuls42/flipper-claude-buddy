@@ -7,26 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/_runtime.sh"
 
-# Read hook payload from stdin and extract source for display subtext.
 PAYLOAD=$(cat)
-SUBTEXT=$(echo "$PAYLOAD" | python3 -c '
-import json, sys
-SOURCES = {
-    "startup": "New session",
-    "resume": "Resumed",
-    "clear": "After clear",
-    "compact": "After compaction",
-}
-try:
-    data = json.load(sys.stdin)
-    source = data.get("source") or ""
-    label = SOURCES.get(source, "")
-    if not label:
-        label = (data.get("model") or "")[:21]
-    print(label)
-except Exception:
-    print("")
-' 2>/dev/null)
 
 # Session tracking: one marker file per live session; the bridge stops when the
 # last one is gone (on-session-end.sh).
@@ -179,12 +160,7 @@ PROJECT_DIR="$(pwd)"
 echo "{\"action\":\"claude_connect\",\"project_dir\":\"$PROJECT_DIR\"}" \
     | nc -U "$SOCKET" 2>/dev/null || true
 
-# Match the "Claude Code / Connected" notification shown when the Flipper
-# first connects to the bridge, so every new session gives the same clear
-# cue. Source info (New session / Resumed / After clear / …) replaces the
-# generic "Connected" subtext when available.
-SUBTEXT_DISPLAY="${SUBTEXT:-Connected}"
-echo "{\"action\":\"notify\",\"sound\":\"connect\",\"vibro\":true,\"text\":\"Claude Code\",\"subtext\":\"$SUBTEXT_DISPLAY\"}" \
-    | nc -U "$SOCKET" 2>/dev/null || true
+# Say how the session started and in which project
+echo "$PAYLOAD" | python3 "$SCRIPT_DIR/screen.py" start >/dev/null 2>&1 || true
 
 exit 0

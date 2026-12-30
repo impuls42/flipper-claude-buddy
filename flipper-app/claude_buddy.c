@@ -99,8 +99,8 @@ typedef struct {
     /* Cached at every transport_start so on_serial_data (transport thread)
      * can pick the right parser without doing file I/O per line. */
     BleMode current_ble_mode;
-    /* Last permission prompt id seen in NUS mode; echoed back when the
-     * user makes a decision. Empty in Bridge mode. */
+    /* Id of the last permission prompt; echoed back when the user makes a
+     * decision. */
     char last_perm_id[40];
     /* Desktop-mode state machine + persisted counters. Only active while
      * current_ble_mode == BleModeDesktop; otherwise untouched. */
@@ -507,9 +507,10 @@ static void process_message(App* app, ProtocolMessage* msg) {
         } else {
             notify_play(app->notifications, SoundPerm, LedStateOff);
             backlight_hold(app);
+            strlcpy(app->last_perm_id, msg->perm_id, sizeof(app->last_perm_id));
         }
-        /* No "always" toggle: a standing rule should not be granted from 21
-         * characters of detail.  The hook and bridge ignore it as well. */
+        /* No "always" toggle: a standing rule should not be granted from
+         * such a small screen.  The hook and bridge ignore it as well. */
         ui_show_permission(app->ui, msg->text, msg->text2, /*allow_always*/ false);
         break;
     }
@@ -840,7 +841,7 @@ static void on_ui_event(UiEventType event, const char* data, void* context) {
             nus_state_on_permission_decision(&app->nus_state, &app->nus_stats, allow);
         } else {
             len = protocol_build_perm_resp(
-                app->tx_buf, sizeof(app->tx_buf), allow, always, esc);
+                app->tx_buf, sizeof(app->tx_buf), app->last_perm_id, allow, always, esc);
         }
         transport_send(app->transport, app->tx_buf, len);
         ui_back_to_status(app->ui);

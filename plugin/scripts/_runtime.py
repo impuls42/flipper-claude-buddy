@@ -37,5 +37,4 @@ RUNTIME_DIR = runtime_dir()
 SOCKET_PATH = os.environ.get(
     "FLIPPER_BRIDGE_SOCKET", os.path.join(RUNTIME_DIR, "claude-flipper-bridge.sock")
 )
-STATS_PATH = os.path.join(RUNTIME_DIR, "claude-flipper-turn-stats.json")
 SKIP_STOP_FLAG = os.path.join(RUNTIME_DIR, "claude-flipper-skip-stop.flag")

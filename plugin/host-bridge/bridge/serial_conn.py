@@ -82,7 +82,8 @@ class SerialConnection:
 
     async def send(self, data: bytes):
         if not self.connected:
-            log.warning("Serial send dropped (not connected): %s", data.rstrip())
+            # Not the content: it can be part of the conversation
+            log.debug("Not connected, dropped %d bytes", len(data))
             return
         try:
             log.debug("Serial TX: %s", data.rstrip())

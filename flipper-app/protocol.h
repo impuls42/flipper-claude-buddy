@@ -5,6 +5,7 @@
 
 #define PROTOCOL_MAX_MSG_LEN 2048
 #define PROTOCOL_MAX_FIELD_LEN 64
+#define PROTOCOL_MAX_BODY_LEN 320 // the host sends at most 300 (BODY_MAX in protocol.py)
 typedef enum {
     MsgTypeUnknown = 0,
     // Host -> Flipper
@@ -36,7 +37,7 @@ typedef struct {
     char sound[32];
     bool vibro;
     char text[PROTOCOL_MAX_FIELD_LEN];   // line1
-    char text2[PROTOCOL_MAX_FIELD_LEN];  // line2 (subtext)
+    char text2[PROTOCOL_MAX_BODY_LEN];   // line2 (body text)
     char menu_data[PROTOCOL_MAX_MSG_LEN]; // pipe-delimited menu items
     bool claude_connected; // claude code session state
     bool has_rssi;
@@ -81,7 +82,9 @@ int protocol_build_space_down(char* buf, int buf_size);
 int protocol_build_space_up(char* buf, int buf_size);
 int protocol_build_down(char* buf, int buf_size);
 int protocol_build_pong(char* buf, int buf_size);
-int protocol_build_perm_resp(char* buf, int buf_size, bool allow, bool always, bool esc);
+/* id: from the request, so that a late answer cannot count for the next one. */
+int protocol_build_perm_resp(
+    char* buf, int buf_size, const char* id, bool allow, bool always, bool esc);
 int protocol_build_interrupt(char* buf, int buf_size);
 int protocol_build_backspace(char* buf, int buf_size);
 int protocol_build_yes(char* buf, int buf_size, bool cmd);

@@ -4,6 +4,7 @@
 #include <gui/gui.h>
 #include <gui/view.h>
 #include <gui/view_dispatcher.h>
+#include "protocol.h"
 
 typedef enum {
     ViewIdStatus,
@@ -54,14 +55,22 @@ typedef enum {
 
 typedef void (*UiEventCallback)(UiEventType event, const char* data, void* context);
 
+// Scrolling of a text that may be longer than the screen
+typedef struct {
+    uint32_t ticks; // since the text appeared or was last scrolled by a button
+    int16_t line;   // first line shown once a button was used, -1 = scrolls by itself
+    int16_t top;    // first line on the screen (set by the draw callback)
+    int16_t max;    // last possible top, 0 = everything fits (set by the draw callback)
+} TextScroll;
+
 // View model structs (stored inside each View's model allocation)
 typedef struct {
     /* Sized to match PROTOCOL_MAX_FIELD_LEN / NUS_MSG_FIELD_LEN (64).
-     * Desktop mode word-wraps this across up to 3 lines via wrap_text()
-     * in ui.c; Bridge mode shows it on a single line and relies on the
-     * host to keep messages short. */
-    char text[64];    // primary status line
-    char subtext[22]; // secondary info line (empty = hide; Bridge only)
+     * Desktop mode word-wraps this across up to 4 lines via wrap_text()
+     * in ui.c; Bridge mode uses it as the title above the subtext. */
+    char text[64];
+    char subtext[PROTOCOL_MAX_BODY_LEN]; // body, wrapped and scrolled (Bridge only)
+    TextScroll scroll;
     bool connected;         // serial/flipper connected
     bool claude_connected;  // claude code session active
     bool muted;             // sound mute active (shown as indicator in header)
@@ -82,10 +91,10 @@ typedef struct {
 } MenuModel;
 
 typedef struct {
-    char tool[22];
-    /* Desktop NUS hints can be up to NUS_MSG_FIELD_LEN (64). Bridge uses
-     * far shorter strings; both fit. Word-wrapped in the draw callback. */
-    char detail[64];
+    char tool[PROTOCOL_MAX_FIELD_LEN];
+    char detail[PROTOCOL_MAX_BODY_LEN]; // wrapped and scrolled in the draw callback
+    TextScroll scroll;
+    uint32_t shown_at;    // tick when this request replaced what was on the screen
     uint8_t anim_frame;
     uint8_t mode;         // 0 = once, 1 = always (persists across requests)
     bool allow_always;    // show the Once/Always toggle (Bridge only — the

@@ -34,7 +34,7 @@ Both modes give you the same LED / sound / vibration feedback for working, succe
 
 | Button | Action |
 |--------|--------|
-| UP | Start / stop voice dictation |
+| UP | Start / stop voice dictation; scrolls up while a long text is not at its top |
 | UP (hold) | Hold Space for voice input |
 | LEFT | Interrupt Claude (Esc) |
 | LEFT (hold) | Send Ctrl+C |
@@ -42,7 +42,7 @@ Both modes give you the same LED / sound / vibration feedback for working, succe
 | RIGHT (hold) | Open info menu |
 | OK | Submit Enter (⏎) |
 | OK (hold) | Type "yes" and submit |
-| DOWN | Send Down arrow (↓) |
+| DOWN | Send Down arrow (↓); scrolls down while a long text is not at its end |
 | DOWN (hold) | Toggle mute |
 | BACK | Send Backspace (⌫) |
 | BACK (hold) | Exit app |

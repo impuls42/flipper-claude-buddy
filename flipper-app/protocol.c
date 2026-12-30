@@ -5,7 +5,8 @@
 #include <furi_hal_version.h>
 
 // Minimal JSON field extraction (no external dependency, fixed buffers)
-static bool json_get_string(const char* json, const char* key, char* out, int out_size) {
+// Copies the value as it is, without resolving escapes.
+static bool json_get_raw(const char* json, const char* key, char* out, int out_size) {
     if(!json || !key || !out || out_size <= 0) return false;
     char pattern[80];
     snprintf(pattern, sizeof(pattern), "\"%s\":\"", key);
@@ -21,6 +22,51 @@ static bool json_get_string(const char* json, const char* key, char* out, int ou
     return true;
 }
 
+static int hex4(const char* s) {
+    int value = 0;
+    for(int i = 0; i < 4; i++) {
+        char c = s[i];
+        int digit = (c >= '0' && c <= '9') ? c - '0' :
+                    (c >= 'a' && c <= 'f') ? c - 'a' + 10 :
+                    (c >= 'A' && c <= 'F') ? c - 'A' + 10 :
+                                             -1;
+        if(digit < 0) return -1; // also stops at the end of the string
+        value = value * 16 + digit;
+    }
+    return value;
+}
+
+// Text to show: resolves JSON escapes. The fonts have ASCII only, so anything
+// else becomes '?' (the host already converts what it can).
+static bool json_get_string(const char* json, const char* key, char* out, int out_size) {
+    if(!json || !key || !out || out_size <= 0) return false;
+    char pattern[80];
+    snprintf(pattern, sizeof(pattern), "\"%s\":\"", key);
+    const char* p = strstr(json, pattern);
+    if(!p) return false;
+    p += strlen(pattern);
+    int n = 0;
+    for(; *p != '"'; p++) {
+        char c = *p;
+        if(c == '\\') {
+            c = *++p;
+            if(c == 'n') {
+                c = '\n';
+            } else if(c == 't' || c == 'r' || c == 'b' || c == 'f') {
+                c = ' ';
+            } else if(c == 'u') {
+                int code = hex4(p + 1);
+                if(code < 0) break;
+                c = (code >= ' ' && code < 127) ? (char)code : '?';
+                p += 4;
+            }
+        }
+        if(c == '\0') break;
+        if(n < out_size - 1) out[n++] = c;
+    }
+    out[n] = '\0';
+    return *p == '"';
+}
 
 static bool json_get_bool(const char* json, const char* key, bool* out) {
     if(!json || !key || !out) return false;
@@ -95,7 +141,8 @@ bool protocol_parse(const char* json_line, ProtocolMessage* msg) {
         json_get_string(d_start, "line2", msg->text2, sizeof(msg->text2));
         break;
     case MsgTypeMenu:
-        json_get_string(d_start, "items", msg->menu_data, sizeof(msg->menu_data));
+        /* Raw: a selected item is sent back inside JSON as it came. */
+        json_get_raw(d_start, "items", msg->menu_data, sizeof(msg->menu_data));
         break;
     case MsgTypeState:
         json_get_bool(d_start, "claude", &msg->claude_connected);
@@ -103,6 +150,7 @@ bool protocol_parse(const char* json_line, ProtocolMessage* msg) {
     case MsgTypePerm:
         json_get_string(d_start, "tool", msg->text, sizeof(msg->text));
         json_get_string(d_start, "detail", msg->text2, sizeof(msg->text2));
+        json_get_string(d_start, "id", msg->perm_id, sizeof(msg->perm_id));
         break;
     case MsgTypePing:
         {
@@ -208,11 +256,13 @@ int protocol_build_shift_tab(char* buf, int buf_size) {
     return build_simple(buf, buf_size, "shift_tab");
 }
 
-int protocol_build_perm_resp(char* buf, int buf_size, bool allow, bool always, bool esc) {
+int protocol_build_perm_resp(
+    char* buf, int buf_size, const char* id, bool allow, bool always, bool esc) {
     if(!buf || buf_size <= 0) return 0;
     return snprintf(
         buf, buf_size,
-        "{\"v\":1,\"t\":\"perm_resp\",\"d\":{\"allow\":%s,\"always\":%s,\"esc\":%s}}\n",
+        "{\"v\":1,\"t\":\"perm_resp\",\"d\":{\"id\":\"%s\",\"allow\":%s,\"always\":%s,\"esc\":%s}}\n",
+        id ? id : "",
         allow ? "true" : "false",
         always ? "true" : "false",
         esc ? "true" : "false");
