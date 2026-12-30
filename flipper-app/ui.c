@@ -1168,6 +1168,10 @@ static bool info_input(InputEvent* event, void* context) {
                 return true;
             }
             if(m->index == INFO_IDX_ENTER) {
+                if(event->type != InputTypeShort) { /* held: do not keep toggling */
+                    view_commit_model(ui->info_view, false);
+                    return true;
+                }
                 app_settings_set_cmd_enter(!app_settings_get_cmd_enter());
                 view_commit_model(ui->info_view, true);
                 return true;
