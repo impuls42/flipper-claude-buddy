@@ -987,11 +987,8 @@ int32_t claude_buddy_app(void* p) {
 
     transport_start(app->transport, on_serial_data, app);
 
-    /* Hello + connect sound */
-    char buf[128];
-    int len = protocol_build_hello(buf, sizeof(buf));
-    transport_send(app->transport, buf, len);
-    notify_play(app->notifications, SoundConnect, LedStateOff);
+    /* No hello and no sound yet: the hello answers the host's first ping, and
+     * the host greets it with the only sound, once the connection works. */
     ui_show_status(app->ui, NULL, true);
 
     /* Run event loop (blocks until ui_stop) */
