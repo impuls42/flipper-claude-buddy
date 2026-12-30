@@ -6,6 +6,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/_runtime.sh"
 
+# Keep this session's marker fresh, so on-session-start.sh does not take a
+# long-running session for a crashed one.
+flipper_mark_session "$(flipper_session_id)" || true
+
 if [ ! -S "$SOCKET" ]; then
     exit 0
 fi

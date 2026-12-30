@@ -28,19 +28,19 @@ except Exception:
     print("")
 ' 2>/dev/null)
 
-# Session id, used as this session's marker filename. Falls back to a shared
-# "legacy" name if the payload has no session_id — both hooks then agree on the
-# same name, degrading to upstream's single-counter behaviour rather than
-# leaking a marker that nothing ever removes.
-SESSION_ID=$(echo "$PAYLOAD" | python3 -c '
-import json, re, sys
-try:
-    sid = json.load(sys.stdin).get("session_id") or ""
-except Exception:
-    sid = ""
-sid = re.sub(r"[^A-Za-z0-9_.-]", "", str(sid))[:64]
-print(sid or "legacy")
-' 2>/dev/null || echo "legacy")
+# Session tracking: one marker file per live session; the bridge stops when the
+# last one is gone (on-session-end.sh).
+#
+# Upstream kept a single integer refcount. That is order-dependent, and on a
+# restart Claude Code fires the new session's SessionStart BEFORE the old
+# session's SessionEnd, whose exit then killed the bridge that had just started.
+# So mark this session first, before anything that takes time: an old session
+# that ends meanwhile must see that someone still needs the bridge.
+SESSION_ID=$(echo "$PAYLOAD" | flipper_session_id)
+flipper_mark_session "$SESSION_ID" || true
+# Prune markers left behind by sessions that crashed without running their
+# SessionEnd hook. Live sessions refresh theirs with every prompt.
+find "$SESSIONS_DIR" -type f -mmin +10080 -delete 2>/dev/null || true
 
 PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-.}"
 PLUGIN_DATA="${CLAUDE_PLUGIN_DATA:-/tmp/flipper-claude-buddy}"
@@ -94,6 +94,22 @@ if [ ! -S "$SOCKET" ]; then
     # "ble" or "auto" transport: always attempt — BLE cannot be pre-checked from shell
 fi
 
+# Versions up to 0.6 kept their files in /tmp. A bridge started by one of them
+# is invisible to these hooks and would hold on to the Flipper forever.
+OLD_PREFIX="/tmp/claude-flipper-bridge"
+if [ "$FLIPPER_RUNTIME_DIR" != "/tmp" ] && [ -O "$OLD_PREFIX.pid" ]; then
+    LEGACY_PID=$(cat "$OLD_PREFIX.pid" 2>/dev/null || echo "")
+    if [[ "$LEGACY_PID" =~ ^[0-9]+$ ]] && ps -o command= -p "$LEGACY_PID" 2>/dev/null | grep -q -- '-m bridge$'; then
+        echo "[bridge] Stopping bridge $LEGACY_PID from an older version..." >&2
+        kill "$LEGACY_PID" 2>/dev/null || true
+        for i in $(seq 1 30); do
+            kill -0 "$LEGACY_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+    fi
+    rm -f "$OLD_PREFIX.pid" "$OLD_PREFIX.sock" "$OLD_PREFIX.refcount"
+fi
+
 # Clean up stale socket/pid if the bridge process is dead
 if [ -S "$SOCKET" ] && [ -f "$PIDFILE" ]; then
     OLD_PID=$(cat "$PIDFILE" 2>/dev/null || echo "")
@@ -119,7 +135,6 @@ fi
 # If the optional macOS app is installed (see mac-helper/), it owns the Flipper
 # link and the typing. It quits by itself when no session needs it.
 HELPER_APP="$HOME/Applications/Flipper Bridge.app"
-HELPER_SOCKET="$FLIPPER_RUNTIME_DIR/claude-flipper-helper.sock"
 if [ -d "$HELPER_APP" ] && [ "${FLIPPER_TRANSPORT:-auto}" = "auto" ]; then
     # Harmless if it is running; -g keeps the current window in front.
     /usr/bin/open -g "$HELPER_APP" >/dev/null 2>&1 || true
@@ -159,24 +174,6 @@ fi
 # Register the current runner session before Claude connects so input
 # targeting is ready as soon as Flipper events arrive.
 python3 "$PLUGIN_ROOT/scripts/session-target.py" register_target "$SOCKET" >/dev/null 2>&1 || true
-
-# Session tracking: one marker file per live session.
-#
-# Upstream kept a single integer refcount, incremented here and decremented in
-# on-session-end.sh. That is order-dependent, and on a restart Claude Code fires
-# the new session's SessionStart BEFORE the old session's SessionEnd — so the
-# count went 0 -> 1 (new session) -> 0 (old session exiting), and the exit hook
-# killed the bridge that had just started, roughly a second into its life.
-#
-# Marker files make the bookkeeping order-independent: whoever leaves removes
-# only its own marker, and the bridge stops when the directory is empty. The
-# new session's marker already exists by the time the old one is removed, so
-# the bridge survives.
-mkdir -p "$SESSIONS_DIR"
-# Prune markers left behind by sessions that crashed without running their
-# SessionEnd hook; without this a single crash would pin the bridge alive.
-find "$SESSIONS_DIR" -type f -mmin +10080 -delete 2>/dev/null || true
-touch "$SESSIONS_DIR/$SESSION_ID"
 
 PROJECT_DIR="$(pwd)"
 echo "{\"action\":\"claude_connect\",\"project_dir\":\"$PROJECT_DIR\"}" \

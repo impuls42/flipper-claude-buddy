@@ -27,20 +27,12 @@ except Exception:
 ' 2>/dev/null)
 RAW_REASON=$(echo "$PAYLOAD" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("reason") or "")' 2>/dev/null)
 
-# Remove this session's marker, then count what remains. Must use the same
-# id derivation as on-session-start.sh, including the "legacy" fallback.
-SESSION_ID=$(echo "$PAYLOAD" | python3 -c '
-import json, re, sys
-try:
-    sid = json.load(sys.stdin).get("session_id") or ""
-except Exception:
-    sid = ""
-sid = re.sub(r"[^A-Za-z0-9_.-]", "", str(sid))[:64]
-print(sid or "legacy")
-' 2>/dev/null || echo "legacy")
+# Remove this session's marker, then count what remains.
+SESSION_ID=$(echo "$PAYLOAD" | flipper_session_id)
 
 rm -f "$SESSIONS_DIR/$SESSION_ID"
-COUNT=$(ls -1 "$SESSIONS_DIR" 2>/dev/null | wc -l | tr -d ' ')
+live_sessions() { ls -1 "$SESSIONS_DIR" 2>/dev/null | wc -l | tr -d ' '; }
+COUNT=$(live_sessions)
 
 # /clear and /resume end this session but start a new one in the same Claude
 # process right away (its SessionStart re-increments the count): keep the bridge.
@@ -63,12 +55,18 @@ if [ "$COUNT" -le 0 ]; then
         sleep 0.5
     fi
 
+    # A session may have started while the message was being delivered. It found
+    # the bridge running and relies on it, so leave it alone.
+    if [ "$(live_sessions)" -gt 0 ]; then exit 0; fi
+
     if [ -f "$PIDFILE" ]; then
         PID=$(cat "$PIDFILE")
         if kill -0 "$PID" 2>/dev/null; then
             kill "$PID"
         fi
-        rm -f "$PIDFILE"
+        # The bridge needs a moment to shut down. Without its socket, a session
+        # that starts now launches a new one instead of relying on this one.
+        rm -f "$PIDFILE" "$SOCKET"
     fi
     rmdir "$SESSIONS_DIR" 2>/dev/null || true
 fi

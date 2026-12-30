@@ -22,6 +22,26 @@ flipper_runtime_dir() {
     fi
 }
 
+# Session id from a hook payload on stdin, used as that session's marker file
+# name.  Falls back to a shared "legacy" name if the payload has none, so that
+# all hooks still agree and no marker is leaked.
+flipper_session_id() {
+    python3 -c '
+import json, re, sys
+try:
+    sid = json.load(sys.stdin).get("session_id") or ""
+except Exception:
+    sid = ""
+sid = re.sub(r"[^A-Za-z0-9_.-]", "", str(sid))[:64]
+print(sid or "legacy")
+' 2>/dev/null || echo "legacy"
+}
+
+# Record that a session is alive: one marker file per session.
+flipper_mark_session() {
+    mkdir -p "$SESSIONS_DIR" && touch "$SESSIONS_DIR/$1"
+}
+
 # The hooks need an nc with Unix-socket support (-U).  macOS ships one, but a
 # GNU netcat from Homebrew earlier in PATH lacks it, and because the hooks
 # ignore nc errors every message would be lost silently.
@@ -37,4 +57,8 @@ LOG="$FLIPPER_RUNTIME_DIR/claude-flipper-bridge.log"
 # One marker file per live session; see "Session tracking" in on-session-start.sh.
 SESSIONS_DIR="$FLIPPER_RUNTIME_DIR/claude-flipper-bridge.sessions"
 STATS="$FLIPPER_RUNTIME_DIR/claude-flipper-turn-stats.json"
+# Flipper Bridge.app ignores FLIPPER_BRIDGE_RUNTIME_DIR on purpose (it takes no
+# settings from outside), so its socket is always in the system's folder.
+HELPER_SOCKET="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
+HELPER_SOCKET="${HELPER_SOCKET%/}/claude-flipper-helper.sock"
 SKIP_FLAG="$FLIPPER_RUNTIME_DIR/claude-flipper-skip-stop.flag"
