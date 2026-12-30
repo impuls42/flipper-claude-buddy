@@ -94,15 +94,11 @@ class Daemon:
                 await self._input.send_chars(text + " ")
 
         elif msg_type == "yes":
-            if data.get("cmd"):
-                await self._input.send_chars("yes")
-                await self._send_cmd_enter()
-            else:
-                await self._send_to_claude("yes")
+            await self._input.send_text("yes", self._cmd_modifier() if data.get("cmd") else "")
 
         elif msg_type == "enter":
             if data.get("cmd"):
-                await self._send_cmd_enter()
+                await self._input.send_modified_keystroke(36, self._cmd_modifier())
             else:
                 await self._send_keystroke("return")
 
@@ -530,16 +526,13 @@ class Daemon:
     async def _send_ctrl_c(self):
         await self._input.send_ctrl_c()
 
-    async def _send_cmd_enter(self):
-        """Command+Enter, or its equivalent Ctrl+Enter outside macOS."""
-        modifier = "command down" if sys.platform == "darwin" else "control down"
-        await self._input.send_modified_keystroke(36, modifier)
+    @staticmethod
+    def _cmd_modifier() -> str:
+        """Command, or its equivalent Ctrl outside macOS."""
+        return "command down" if sys.platform == "darwin" else "control down"
 
     async def _send_keystroke(self, key: str):
         await self._input.send_keystroke(key)
-
-    async def _send_to_claude(self, text: str):
-        await self._input.send_text(text)
 
     async def _space_repeat_loop(self):
         first_send = True

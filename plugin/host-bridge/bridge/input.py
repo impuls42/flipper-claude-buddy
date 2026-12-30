@@ -44,8 +44,11 @@ class InputBackend(ABC):
         """Send a named key ('return', 'escape', 'down', 'tab', 'backspace')."""
 
     @abstractmethod
-    async def send_text(self, text: str) -> None:
-        """Type *text* and press Return in the focused application."""
+    async def send_text(self, text: str, enter_modifiers: str = "") -> None:
+        """Type *text* and press Return in the focused application.
+
+        *enter_modifiers* (e.g. 'command down') are held for Return only.
+        """
 
     @abstractmethod
     async def send_chars(self, text: str, *, focus: bool = True) -> None:
@@ -64,7 +67,7 @@ class HelperInputBackend(InputBackend):
     async def send_keystroke(self, key: str) -> None:
         pass
 
-    async def send_text(self, text: str) -> None:
+    async def send_text(self, text: str, enter_modifiers: str = "") -> None:
         pass
 
     async def send_chars(self, text: str, *, focus: bool = True) -> None:
@@ -232,7 +235,9 @@ def _build_key_code_script(
     return "\n".join(lines)
 
 
-def _build_send_text_script(text: str, target: InputTarget | None = None) -> str:
+def _build_send_text_script(
+    text: str, target: InputTarget | None = None, enter_modifiers: str = "",
+) -> str:
     lines = []
     focus = _focus_script(target)
     if focus:
@@ -241,7 +246,7 @@ def _build_send_text_script(text: str, target: InputTarget | None = None) -> str
         [
             'tell application "System Events"',
             f'    keystroke "{_escape_applescript(text)}"',
-            "    key code 36",
+            f"    key code 36 using {{{enter_modifiers}}}" if enter_modifiers else "    key code 36",
             "end tell",
         ]
     )
@@ -308,9 +313,9 @@ class AppleScriptInputBackend(InputBackend):
             f"keystroke({key})",
         )
 
-    async def send_text(self, text: str) -> None:
+    async def send_text(self, text: str, enter_modifiers: str = "") -> None:
         await _run_applescript(
-            _build_send_text_script(text, target=self._target),
+            _build_send_text_script(text, target=self._target, enter_modifiers=enter_modifiers),
             "send_text",
         )
 
@@ -351,7 +356,7 @@ class NullInputBackend(InputBackend):
     async def send_keystroke(self, key: str) -> None:
         self._warn()
 
-    async def send_text(self, text: str) -> None:
+    async def send_text(self, text: str, enter_modifiers: str = "") -> None:
         self._warn()
 
     async def send_chars(self, text: str, *, focus: bool = True) -> None:
@@ -452,13 +457,14 @@ class XdotoolInputBackend(InputBackend):
         await self._focus()
         await _run_xdotool([*self._window_args(), "key", "--clearmodifiers", xsym], f"keystroke({key})")
 
-    async def send_text(self, text: str) -> None:
+    async def send_text(self, text: str, enter_modifiers: str = "") -> None:
         await self._focus()
         await _run_xdotool(
             [*self._window_args(), "type", "--clearmodifiers", "--", text],
             "type",
         )
-        await _run_xdotool([*self._window_args(), "key", "Return"], "Return")
+        xmod = _MACOS_MOD_TO_XDOTOOL.get(enter_modifiers)
+        await _run_xdotool([*self._window_args(), "key", f"{xmod}+Return" if xmod else "Return"], "Return")
 
     async def send_chars(self, text: str, *, focus: bool = True) -> None:
         if focus:

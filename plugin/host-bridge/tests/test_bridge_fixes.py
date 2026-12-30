@@ -3,7 +3,7 @@ import asyncio, json, os, pty, re, socket, stat, subprocess, sys, tempfile, thre
 from pathlib import Path
 from unittest import mock
 
-from bridge import config, daemon as daemon_mod, transport_bt
+from bridge import config, daemon as daemon_mod, input as input_mod, transport_bt
 from bridge.claude_ipc import ClaudeIPC
 from bridge.transport_auto import AutoTransport
 from bridge.transport_usb import UsbTransport
@@ -200,13 +200,25 @@ class Submit(unittest.IsolatedAsyncioTestCase):
 
     async def test_plain_enter_is_the_default(self):
         self.assertEqual(await self.calls("enter", "darwin"), [("send_keystroke", "return")])
-        self.assertEqual(await self.calls("yes", "darwin"), [("send_text", "yes")])
+        self.assertEqual(await self.calls("yes", "darwin"), [("send_text", "yes", "")])
 
     async def test_command_enter(self):
         cmd, ctrl = (("send_modified_keystroke", 36, m) for m in ("command down", "control down"))
         self.assertEqual(await self.calls("enter", "darwin", cmd=True), [cmd])
-        self.assertEqual(await self.calls("yes", "darwin", cmd=True), [("send_chars", "yes"), cmd])
+        self.assertEqual(await self.calls("yes", "darwin", cmd=True), [("send_text", "yes", "command down")])
         self.assertEqual(await self.calls("enter", "linux", cmd=True), [ctrl])
+
+    async def test_text_and_command_enter_go_out_in_one_script(self):
+        with mock.patch.object(input_mod, "_run_applescript", mock.AsyncMock()) as run:
+            await input_mod.AppleScriptInputBackend().send_text("yes", "command down")
+            await input_mod.AppleScriptInputBackend().send_text("yes")
+        scripts = [c.args[0] for c in run.call_args_list]
+        self.assertEqual(len(scripts), 2)
+        self.assertIn('keystroke "yes"\n    key code 36 using {command down}\n', scripts[0])
+        self.assertIn('keystroke "yes"\n    key code 36\n', scripts[1])
+        with mock.patch.object(input_mod, "_run_xdotool", mock.AsyncMock()) as run:
+            await input_mod.XdotoolInputBackend().send_text("yes", "control down")
+        self.assertEqual(run.call_args_list[-1].args[0], ["key", "ctrl+Return"])
 
 
 class Ipc(unittest.IsolatedAsyncioTestCase):
