@@ -70,6 +70,7 @@ class Usb(unittest.IsolatedAsyncioTestCase):
 
     async def test_auto_stays_off_ble_while_flipper_is_on_the_cable(self):
         t = AutoTransport()
+        t._helper.available = mock.AsyncMock(return_value=False)  # may be running for real
         t._usb.connect = mock.AsyncMock(return_value=False)
         t._bt.connect = mock.AsyncMock(return_value=True)
         t._usb._detect_port = lambda: "/dev/cu.usbmodemflip_Pixelo1"
