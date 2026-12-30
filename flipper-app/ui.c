@@ -90,6 +90,7 @@ static void anim_tick(void* context) {
     UiState* ui = context;
     StatusModel* sm = view_get_model(ui->status_view);
     sm->anim_frame++;
+    sm->scroll.ticks++;
     // Auto-reset transient poses after ~3s (20 frames * 150ms)
     if((sm->pose == PoseHappy || sm->pose == PoseAlert || sm->pose == PoseExcited) &&
        sm->anim_frame > 20) {
@@ -100,6 +101,7 @@ static void anim_tick(void* context) {
 
     PermModel* pm = view_get_model(ui->perm_view);
     pm->anim_frame++;
+    pm->scroll.ticks++;
     view_commit_model(ui->perm_view, true);
 
     InfoModel* im = view_get_model(ui->info_view);
@@ -446,6 +448,146 @@ static int wrap_text(
     return nlines;
 }
 
+// Copies the next line that fits max_width into out (font must be set).
+// Returns where the following line starts, or NULL at the end of the text.
+static const char* next_line(Canvas* canvas, const char* p, int max_width, char* out, int out_size) {
+    while(*p == ' ') p++;
+    if(*p == '\0') return NULL;
+    int width = 0;
+    int space = 0; // length up to the last space that fits
+    int len = 0;
+    while(p[len] && p[len] != '\n' && len < out_size - 1) {
+        width += (int)canvas_glyph_width(canvas, (uint8_t)p[len]);
+        if(width > max_width) break;
+        if(p[len] == ' ') space = len;
+        len++;
+    }
+    int cut = len;
+    if(p[len] && p[len] != '\n' && p[len] != ' ' && space > 0) cut = space;
+    if(cut == 0 && p[0] != '\n') cut = 1; // always move on
+    memcpy(out, p, cut);
+    out[cut] = '\0';
+    p += cut;
+    while(*p == ' ') p++;
+    if(*p == '\n') p++;
+    return p;
+}
+
+static int count_lines(Canvas* canvas, const char* text, int max_width) {
+    char line[64];
+    int n = 0;
+    for(const char* p = text; (p = next_line(canvas, p, max_width, line, sizeof(line)));) n++;
+    return n;
+}
+
+#define TEXT_X       30 // right of the Claude character
+#define TEXT_X_FULL  1  // without it
+#define SCROLL_PAUSE 20 // ticks of 150 ms at the start and at the end
+#define SCROLL_STEP  11 // ticks per line, a comfortable reading speed
+#define SCROLL_GUARD 7  // ticks after reaching the end before a button acts normally
+
+static void scroll_reset(TextScroll* s) {
+    s->ticks = 0;
+    s->line = -1;
+    s->top = 0;
+    s->max = 0;
+}
+
+/* Up/Down on a text. Returns false if the press is not needed for scrolling:
+ * the text fits, or it already is at that end. */
+static bool scroll_input(TextScroll* s, bool down) {
+    if(s->max <= 0) return false;
+    int target = s->top + (down ? 1 : -1);
+    if(target < 0 || target > s->max) {
+        if(s->line < 0 && s->ticks >= SCROLL_PAUSE) {
+            target = s->top; // it was moving: just take over
+        } else {
+            // One press too many while scrolling must not start something else
+            return s->line >= 0 && s->ticks < SCROLL_GUARD;
+        }
+    }
+    s->line = s->top = target;
+    s->ticks = 0;
+    return true;
+}
+
+/* Whether Up scrolls right now, for the hint in the header */
+static bool scroll_takes_up(const TextScroll* s) {
+    return s->max > 0 && (s->top > 0 || (s->line < 0 && s->ticks >= SCROLL_PAUSE));
+}
+
+/* Title with the body below it, filling the space between header and footer.
+ * The character gives way when the body needs the full width; what still does
+ * not fit scrolls, by itself or with the buttons. */
+static void draw_text_block(
+    Canvas* canvas,
+    const char* title,
+    const char* body,
+    int max_rows,
+    uint8_t pose,
+    uint8_t anim_frame,
+    TextScroll* scroll) {
+    char line[64];
+
+    canvas_set_font(canvas, FontPrimary);
+    int x = TEXT_X;
+    int titles = count_lines(canvas, title, 127 - x);
+    if(titles > 2) titles = 2;
+    int rows = (titles > 1 && max_rows > 3) ? 3 : max_rows;
+
+    canvas_set_font(canvas, FontSecondary);
+    int count = count_lines(canvas, body, 127 - x);
+    bool full_width = count > rows;
+    if(full_width) {
+        x = TEXT_X_FULL;
+        canvas_set_font(canvas, FontPrimary);
+        titles = count_lines(canvas, title, 127 - x);
+        if(titles > 2) titles = 2;
+        rows = (titles > 1 && max_rows > 3) ? 3 : max_rows;
+        canvas_set_font(canvas, FontSecondary);
+        count = count_lines(canvas, body, 127 - x);
+    }
+    int width = 127 - x;
+    int top = 0;
+    int last = 0;
+    if(count > rows) {
+        width = 123 - x; // room for the scrollbar
+        count = count_lines(canvas, body, width);
+        last = count - rows;
+        if(scroll->line >= 0) {
+            top = scroll->line;
+        } else {
+            int t = scroll->ticks % (2 * SCROLL_PAUSE + last * SCROLL_STEP);
+            if(t >= SCROLL_PAUSE) top = (t - SCROLL_PAUSE) / SCROLL_STEP + 1;
+        }
+        if(top > last) top = last;
+    }
+    scroll->top = top;
+    scroll->max = last;
+    int shown = count < rows ? count : rows;
+
+    int y = HDR_H + 1 + (FTR_Y - HDR_H - 1 - (titles * 9 + shown * 8)) / 2 + 7;
+    canvas_set_font(canvas, FontPrimary);
+    const char* p = title;
+    for(int i = 0; i < titles; i++) {
+        p = next_line(canvas, p, 127 - x, line, sizeof(line));
+        canvas_draw_str(canvas, x, y, line);
+        y += 9;
+    }
+    canvas_set_font(canvas, FontSecondary);
+    int y0 = y;
+    p = body;
+    for(int i = 0; i < top + shown; i++) {
+        p = next_line(canvas, p, width, line, sizeof(line));
+        if(!p) break;
+        if(i < top) continue;
+        canvas_draw_str(canvas, x, y, line);
+        y += 8;
+    }
+    if(last > 0) draw_scrollbar(canvas, top, last + 1, y0 - 7, y0 - 7 + rows * 8);
+    if(!full_width) draw_claude(canvas, 4, 22, pose, anim_frame);
+}
+
 static void status_draw(Canvas* canvas, void* model) {
     if(!canvas || !model) return;
     StatusModel* m = model;
@@ -469,6 +611,14 @@ static void status_draw(Canvas* canvas, void* model) {
                 canvas_draw_circle(canvas, ox + 2, 5, 2);
             canvas_draw_str(canvas, ox + 8, 8, "REC");
         }
+    } else if(!desktop && scroll_takes_up(&m->scroll)) {
+        // Centered ▲▼ Scroll hint while Up and Down move the text
+        int ox = 64 - (13 + (int)canvas_string_width(canvas, "Scroll")) / 2;
+        for(int i = 0; i < 3; i++) {
+            canvas_draw_line(canvas, ox + 2 - i, 3 + i, ox + 2 + i, 3 + i);
+            canvas_draw_line(canvas, ox + 8 - i, 5 - i, ox + 8 + i, 5 - i);
+        }
+        canvas_draw_str(canvas, ox + 14, 8, "Scroll");
     } else if(!desktop) {
         // Centered ▲ Mic hint (Bridge mode only)
         int tw = (int)canvas_string_width(canvas, "Mic");
@@ -531,15 +681,14 @@ static void status_draw(Canvas* canvas, void* model) {
     canvas_draw_line(canvas, 0, HDR_H, 127, HDR_H);
 
     // ── Content area ──
-    // Claude character (left, vertically centered)
-    draw_claude(canvas, 4, 22, m->pose, m->anim_frame);
-
-    // Status text (right of character)
+    // Status text, right of the Claude character
     const char* main_text = m->connected ? "Ready" : "No connection";
     if(m->text[0] != '\0') main_text = m->text;
 
     if(desktop) {
         // Desktop mode has no subtext — wrap the main text across up to 4 lines.
+        scroll_reset(&m->scroll);
+        draw_claude(canvas, 4, 22, m->pose, m->anim_frame);
         canvas_set_font(canvas, FontPrimary);
         char lines[4][32];
         int nlines = wrap_text(canvas, main_text, 97, lines, 4);
@@ -558,17 +707,15 @@ static void status_draw(Canvas* canvas, void* model) {
             canvas_draw_str_aligned(
                 canvas, 30, y0 + i * line_h, AlignLeft, AlignCenter, lines[i]);
         }
+    } else if(m->subtext[0] != '\0' || m->text[0] != '\0') {
+        draw_text_block(
+            canvas, main_text, m->subtext, 4, m->pose, m->anim_frame, &m->scroll);
     } else {
-        bool has_sub = m->subtext[0] != '\0';
-        bool show_hint = !has_sub && m->connected && m->text[0] == '\0';
-
+        draw_claude(canvas, 4, 22, m->pose, m->anim_frame);
         canvas_set_font(canvas, FontPrimary);
         canvas_draw_str_aligned(
-            canvas, 77, (has_sub || show_hint) ? 25 : 31, AlignCenter, AlignCenter, main_text);
-        if(has_sub) {
-            canvas_set_font(canvas, FontSecondary);
-            canvas_draw_str_aligned(canvas, 77, 37, AlignCenter, AlignCenter, m->subtext);
-        } else if(show_hint) {
+            canvas, 77, m->connected ? 25 : 31, AlignCenter, AlignCenter, main_text);
+        if(m->connected) {
             canvas_set_font(canvas, FontSecondary);
             // "Hold [►] for menu" with inline icon
             int hw = (int)canvas_string_width(canvas, "Hold ");
@@ -619,8 +766,16 @@ static bool status_input(InputEvent* event, void* context) {
         if(ui->event_callback) ui->event_callback(UiEventInterrupt, NULL, ui->event_context);
         return true;
     }
-    if(event->key == InputKeyUp && event->type == InputTypeShort) {
-        if(ui->event_callback) ui->event_callback(UiEventVoice, NULL, ui->event_context);
+    if((event->key == InputKeyUp || event->key == InputKeyDown) && event->type == InputTypeShort) {
+        /* A long text takes these two until it is at its top or bottom. While
+         * dictating, Up always stops the dictation. */
+        bool down = event->key == InputKeyDown;
+        StatusModel* m = view_get_model(ui->status_view);
+        bool scrolled = (down || m->pose != PoseListening) && scroll_input(&m->scroll, down);
+        view_commit_model(ui->status_view, scrolled);
+        if(!scrolled && ui->event_callback) {
+            ui->event_callback(down ? UiEventDown : UiEventVoice, NULL, ui->event_context);
+        }
         return true;
     }
     if(event->key == InputKeyUp && event->type == InputTypeLong) {
@@ -641,10 +796,6 @@ static bool status_input(InputEvent* event, void* context) {
         if(ui->event_callback) {
             ui->event_callback(UiEventSpaceHoldEnd, NULL, ui->event_context);
         }
-        return true;
-    }
-    if(event->key == InputKeyDown && event->type == InputTypeShort) {
-        if(ui->event_callback) ui->event_callback(UiEventDown, NULL, ui->event_context);
         return true;
     }
     if(event->key == InputKeyDown && event->type == InputTypeLong) {
@@ -847,6 +998,9 @@ static const HelpEntry help_entries_bridge[] = {
     {HelpBtnDown,  true,  "Mute"},
     {HelpBtnBack,  false, "Backspace"},
     {HelpBtnBack,  true,  "Exit app"},
+    {HelpBtnText,  false, ""},
+    {HelpBtnText,  false, "Up/Down scroll long texts."},
+    {HelpBtnText,  false, "At the top, Up is Mic again."},
     {HelpBtnText,  false, ""},
     {HelpBtnText,  false, "Install plugin:"},
     {HelpBtnText,  false, "```"},
@@ -1318,45 +1472,18 @@ static void perm_draw(Canvas* canvas, void* model) {
     // Header
     draw_header(canvas, "PERMISSION", true);
 
-    // Content area: HDR_H(9) to FTR_Y(53), midpoint = 31
-    int cy = (HDR_H + FTR_Y) / 2; // 31
-    // Claude character (PoseWorried) on the left
-    draw_claude(canvas, 4, cy - 9, PoseWorried, m->anim_frame);
+    // What is asked for, and the details. The Once/Always toggle needs a row.
+    draw_text_block(
+        canvas, m->tool, m->detail, m->allow_always ? 2 : 4,
+        PoseWorried, m->anim_frame, &m->scroll);
 
-    // Right column — tool on top, hint wrapped below. Character occupies
-    // roughly x=4..22, so the text column starts at x≈24 with ~104 px wide.
-    const int text_x = 24;
-    const int text_w = 128 - text_x;
-
-    // Tool (one line, truncate if needed — tool names are short).
-    canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str_aligned(canvas, text_x + text_w / 2, HDR_H + 7,
-                            AlignCenter, AlignCenter, m->tool);
-
-    // Hint — word-wrap under the tool.
-    if(m->detail[0] != '\0') {
-        canvas_set_font(canvas, FontSecondary);
-        // Bridge mode reserves a row at the bottom for the Once/Always
-        // toggle; Desktop uses that space for another wrapped line.
-        int max_lines = m->allow_always ? 2 : 3;
-        char lines[3][32];
-        int nlines = wrap_text(canvas, m->detail, text_w, lines, max_lines);
-        const int line_h = 8;
-        int y = HDR_H + 17;  // first hint line baseline
-        for(int i = 0; i < nlines; i++) {
-            canvas_draw_str_aligned(
-                canvas, text_x + text_w / 2, y + i * line_h,
-                AlignCenter, AlignCenter, lines[i]);
-        }
-    }
-
-    // Mode toggle indicator — Bridge only.
+    // Mode toggle indicator.
     if(m->allow_always) {
         canvas_set_font(canvas, FontSecondary);
         const char* mode_label = m->mode ? "Always" : "Once";
         int mw = (int)canvas_string_width(canvas, mode_label);
-        int mx = (text_x + text_w / 2) - (mw + 9) / 2;
-        int my = cy + 14;
+        int mx = 76 - (mw + 9) / 2;
+        int my = 45;
         // Small ▼ triangle
         canvas_draw_line(canvas, mx, my, mx + 4, my);
         canvas_draw_line(canvas, mx + 1, my + 1, mx + 3, my + 1);
@@ -1420,12 +1547,17 @@ static bool perm_input(InputEvent* event, void* context) {
         }
         return true;
     }
-    if(event->key == InputKeyDown) {
+    if(event->key == InputKeyUp || event->key == InputKeyDown) {
         PermModel* m = view_get_model(ui->perm_view);
         if(!m->allow_always) {
-            /* Desktop NUS has no "always" decision — swallow the press. */
-            view_commit_model(ui->perm_view, false);
+            /* Read the details at your own pace. */
+            scroll_input(&m->scroll, event->key == InputKeyDown);
+            view_commit_model(ui->perm_view, true);
             return true;
+        }
+        if(event->key == InputKeyUp) {
+            view_commit_model(ui->perm_view, false);
+            return false;
         }
         m->mode = m->mode ? 0 : 1;
         view_commit_model(ui->perm_view, true);
@@ -1527,43 +1659,22 @@ void ui_set_event_callback(UiState* ui, UiEventCallback callback, void* context)
 }
 
 void ui_show_status(UiState* ui, const char* text, bool connected) {
-    if(!ui) return;
-    StatusModel* m = view_get_model(ui->status_view);
-    m->connected = connected;
-    if(text) {
-        strncpy(m->text, text, sizeof(m->text) - 1);
-        m->text[sizeof(m->text) - 1] = '\0';
-    } else {
-        m->text[0] = '\0';
-    }
-    m->subtext[0] = '\0';
-    if(!connected) {
-        m->pose = PoseSleeping;
-        m->anim_frame = 0;
-    }
-    view_commit_model(ui->status_view, true);
-    if(ui->current_view != ViewIdMenu && ui->current_view != ViewIdInfo) {
-        ui->current_view = ViewIdStatus;
-        view_dispatcher_switch_to_view(ui->view_dispatcher, ViewIdStatus);
-    }
+    ui_show_status2(ui, text, NULL, connected);
 }
 
 void ui_show_status2(UiState* ui, const char* text, const char* subtext, bool connected) {
     if(!ui) return;
+    if(!text) text = "";
+    if(!subtext) subtext = "";
     StatusModel* m = view_get_model(ui->status_view);
     m->connected = connected;
-    if(text) {
-        strncpy(m->text, text, sizeof(m->text) - 1);
-        m->text[sizeof(m->text) - 1] = '\0';
-    } else {
-        m->text[0] = '\0';
+    // The same text again keeps its scroll position
+    if(strncmp(m->text, text, sizeof(m->text) - 1) != 0 ||
+       strncmp(m->subtext, subtext, sizeof(m->subtext) - 1) != 0) {
+        scroll_reset(&m->scroll);
     }
-    if(subtext) {
-        strncpy(m->subtext, subtext, sizeof(m->subtext) - 1);
-        m->subtext[sizeof(m->subtext) - 1] = '\0';
-    } else {
-        m->subtext[0] = '\0';
-    }
+    strlcpy(m->text, text, sizeof(m->text));
+    strlcpy(m->subtext, subtext, sizeof(m->subtext));
     if(!connected) {
         m->pose = PoseSleeping;
         m->anim_frame = 0;
@@ -1677,19 +1788,17 @@ void ui_update_menu(UiState* ui, const char* pipe_delimited) {
 
 void ui_show_permission(UiState* ui, const char* tool, const char* detail, bool allow_always) {
     if(!ui) return;
+    if(!tool) tool = "";
+    if(!detail) detail = "";
     PermModel* m = view_get_model(ui->perm_view);
-    if(tool) {
-        strncpy(m->tool, tool, sizeof(m->tool) - 1);
-        m->tool[sizeof(m->tool) - 1] = '\0';
-    } else {
-        m->tool[0] = '\0';
+    // Claude Desktop repeats a request until it is answered
+    if(ui->current_view != ViewIdPerm ||
+       strncmp(m->tool, tool, sizeof(m->tool) - 1) != 0 ||
+       strncmp(m->detail, detail, sizeof(m->detail) - 1) != 0) {
+        scroll_reset(&m->scroll);
     }
-    if(detail) {
-        strncpy(m->detail, detail, sizeof(m->detail) - 1);
-        m->detail[sizeof(m->detail) - 1] = '\0';
-    } else {
-        m->detail[0] = '\0';
-    }
+    strlcpy(m->tool, tool, sizeof(m->tool));
+    strlcpy(m->detail, detail, sizeof(m->detail));
     m->anim_frame = 0;
     m->allow_always = allow_always;
     /* Without a toggle there's no "Always" decision to preserve — reset to

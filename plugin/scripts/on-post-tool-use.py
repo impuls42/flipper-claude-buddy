@@ -3,11 +3,11 @@
 
 import json
 import os
-import socket
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _runtime import SOCKET_PATH, STATS_PATH, SKIP_STOP_FLAG  # noqa: E402
+from _runtime import SOCKET_PATH, SKIP_STOP_FLAG  # noqa: E402
+from screen import send  # noqa: E402
 
 # Map tool names (or prefixes) to sound names.
 # Evaluated in order — first match wins.
@@ -25,35 +25,6 @@ def sound_for_tool(tool_name: str) -> str | None:
         if tool_name in tools:
             return sound
     return None  # unknown tools: silent
-
-
-def send_to_flipper(sound: str, text: str = "", subtext: str = "") -> None:
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.connect(SOCKET_PATH)
-    msg = json.dumps({"action": "notify", "sound": sound, "vibro": False, "text": text, "subtext": subtext})
-    s.sendall(msg.encode())
-    s.shutdown(socket.SHUT_WR)
-    s.recv(4096)
-    s.close()
-
-
-def tool_detail(tool_name: str, hook_input: dict) -> str:
-    """Extract a short detail string from the tool input."""
-    tool_input = hook_input.get("tool_input", {})
-    if tool_name == "Bash":
-        cmd = tool_input.get("command", "")
-        return cmd[:21] if cmd else ""
-    if tool_name in ("Edit", "Write", "Read"):
-        path = tool_input.get("file_path", "")
-        return os.path.basename(path)[:21] if path else ""
-    if tool_name in ("WebFetch", "WebSearch"):
-        val = tool_input.get("url") or tool_input.get("query", "")
-        for prefix in ("https://", "http://"):
-            if val.startswith(prefix):
-                val = val[len(prefix):]
-                break
-        return val[:21]
-    return ""
 
 
 def main():
@@ -80,27 +51,12 @@ def main():
                 pass
             sys.exit(0)
 
-    # Track tool usage stats for the Stop hook summary
-    try:
-        stats = json.loads(open(STATS_PATH).read()) if os.path.exists(STATS_PATH) else {}
-    except Exception:
-        stats = {}
-    stats[tool_name] = stats.get(tool_name, 0) + 1
-    try:
-        open(STATS_PATH, "w").write(json.dumps(stats))
-    except Exception:
-        pass
-
     sound = sound_for_tool(tool_name)
     if not sound:
         sys.exit(0)
 
-    detail = tool_detail(tool_name, hook_input)
-    try:
-        send_to_flipper(sound, tool_name, detail)
-    except Exception:
-        pass
-
+    # No text: the screen already shows the step (see PreToolUse in hooks.json).
+    send("notify", sound=sound, vibro=False)
     sys.exit(0)
 
 

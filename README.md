@@ -9,6 +9,9 @@ Turn your Flipper Zero into a physical companion for Claude Code. Get tactile fe
 **You feel what Claude is doing.**
 Every significant event triggers a distinct sound and vibration pattern on your Flipper, so you always know Claude's status even when you're not looking at the screen.
 
+**You read what Claude is doing.**
+The screen shows the current step in plain words, what Claude writes, and at the end its answer or its question to you. Approval requests show the real command. Long text scrolls by itself, or with **Up** and **Down**.
+
 **You control Claude with physical buttons.**
 Interrupt a runaway task, submit a prompt, trigger voice dictation, or open the slash command menu — all without touching the keyboard.
 
@@ -31,7 +34,7 @@ Once paired, Claude Desktop auto-reconnects whenever both sides are online.
 
 | Button | Action |
 |--------|--------|
-| UP | Start / stop voice dictation |
+| UP | Start / stop voice dictation; scrolls up while a long text is not at its top |
 | UP (hold) | Hold Space for voice input |
 | LEFT | Interrupt Claude (Esc) |
 | LEFT (hold) | Send Ctrl+C |
@@ -39,7 +42,7 @@ Once paired, Claude Desktop auto-reconnects whenever both sides are online.
 | RIGHT (hold) | Open menu |
 | OK | Submit Enter (⏎) |
 | OK (hold) | Type "yes" and submit |
-| DOWN | Send Down arrow (↓) |
+| DOWN | Send Down arrow (↓); scrolls down while a long text is not at its end |
 | DOWN (hold) | Toggle mute |
 | BACK | Send Backspace (⌫) |
 | BACK (hold) | Exit |
@@ -58,6 +61,8 @@ Download `claude_buddy.fap` from the [latest release](../../releases/latest) and
 ### 2. Install the Claude Code plugin
 
 > **Requires Python 3.10 or higher.** If you're on an older system Python, upgrade first (e.g. via [pyenv](https://github.com/pyenv/pyenv) or [python.org](https://www.python.org/downloads/)), then reinstall the plugin.
+>
+> **Requires Claude Code 2.1.335 or later** (`claude --version`) for the texts on the screen.
 
 ```bash
 claude plugin marketplace add jxw1102/flipper-claude-buddy

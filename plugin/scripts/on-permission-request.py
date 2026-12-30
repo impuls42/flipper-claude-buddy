@@ -8,6 +8,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _runtime import SOCKET_PATH  # noqa: E402
+from screen import permission  # noqa: E402
 TIMEOUT = 60  # seconds to wait for user decision on Flipper
 
 
@@ -23,35 +24,6 @@ def send_to_bridge(tool: str, detail: str) -> dict:
     return json.loads(resp.decode())
 
 
-def extract_detail(tool_name: str, tool_input: dict) -> str:
-    """Extract a short detail string from the tool input."""
-    # Special handling for mcp__atlassian__searchJiraIssuesUsingJql and similar
-    if "__" in tool_name:
-        parts = tool_name.split("__")
-        if len(parts) >= 3:
-            # e.g. mcp__atlassian__searchJiraIssuesUsingJql
-            return parts[-1][:21]
-    if tool_name == "Bash":
-        desc = tool_input.get("description", "")
-        if desc:
-            return desc[:21]
-        cmd = tool_input.get("command", "")
-        return cmd[:21] if cmd else ""
-    if tool_name in ("Edit", "Write", "Read"):
-        path = tool_input.get("file_path", "")
-        return os.path.basename(path)[:21] if path else ""
-    if tool_name in ("WebFetch", "WebSearch"):
-        val = tool_input.get("url") or tool_input.get("query", "")
-        for prefix in ("https://", "http://"):
-            if val.startswith(prefix):
-                val = val[len(prefix):]
-                break
-        return val[:21]
-    if tool_name == "Agent":
-        return tool_input.get("description", "")[:21]
-    return ""
-
-
 def main():
     if not os.path.exists(SOCKET_PATH):
         # Bridge not running — fall back to normal permission dialog
@@ -62,24 +34,17 @@ def main():
     except (json.JSONDecodeError, EOFError):
         sys.exit(1)
 
-
     tool_name_raw = hook_input.get("tool_name", "Unknown")
     tool_input = hook_input.get("tool_input", {})
 
-    # For tool_name like mcp__atlassian__searchJiraIssuesUsingJql, display as mcp_atlassian
-    if "__" in tool_name_raw:
-        parts = tool_name_raw.split("__")
-        if len(parts) >= 2:
-            tool_name = f"{parts[0]}_{parts[1]}"
-        else:
-            tool_name = tool_name_raw
-    else:
-        tool_name = tool_name_raw
+    if tool_name_raw == "AskUserQuestion":
+        # Needs an answer, not a yes or no.  screen.py shows the question.
+        sys.exit(0)
 
-    detail = extract_detail(tool_name_raw, tool_input)
+    title, detail = permission(tool_name_raw, tool_input)
 
     try:
-        result = send_to_bridge(tool_name, detail)
+        result = send_to_bridge(title, detail)
     except Exception:
         # Bridge error — fall back to normal permission dialog
         sys.exit(1)
@@ -105,7 +70,7 @@ def main():
 
     # "Always" is deliberately treated as a one-time allow.  Returning
     # updatedPermissions would save a standing rule in Claude Code's settings,
-    # and 21 characters on the Flipper's screen are not enough to decide that.
+    # and the Flipper's screen is too small to decide that.
     if allowed:
         decision = {"behavior": "allow"}
         output = {

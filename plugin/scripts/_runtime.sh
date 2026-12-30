@@ -56,7 +56,6 @@ PIDFILE="$FLIPPER_RUNTIME_DIR/claude-flipper-bridge.pid"
 LOG="$FLIPPER_RUNTIME_DIR/claude-flipper-bridge.log"
 # One marker file per live session; see "Session tracking" in on-session-start.sh.
 SESSIONS_DIR="$FLIPPER_RUNTIME_DIR/claude-flipper-bridge.sessions"
-STATS="$FLIPPER_RUNTIME_DIR/claude-flipper-turn-stats.json"
 # Flipper Bridge.app ignores FLIPPER_BRIDGE_RUNTIME_DIR on purpose (it takes no
 # settings from outside), so its socket is always in the system's folder.
 HELPER_SOCKET="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"

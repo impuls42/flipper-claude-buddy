@@ -28,6 +28,9 @@ class Daemon:
         self._claude_connected = False
         self._perm_future: asyncio.Future | None = None
         self._menu_sent = False
+        self._shown_at = 0.0  # when the event on the screen happened
+        self._working_text: tuple[str, str] | None = None  # shown again after a permission request
+        self._ended_sessions: set[str] = set()  # whose turn is over
         self._cmd_map: dict[str, str] = {}  # truncated -> full command
         self._space_repeat_task: asyncio.Task | None = None
         self._session_targets: OrderedDict[str, dict[str, str]] = OrderedDict()
@@ -194,6 +197,12 @@ class Daemon:
         action = request.get("action", "")
 
         if action == "notify":
+            if request.get("session") in self._ended_sessions:
+                return {"status": "outdated"}  # keep Claude's answer on the screen
+            if request.get("text"):
+                self._working_text = None
+            if request.get("ended"):
+                self._ended_sessions.add(str(request["ended"]))
             if self._perm_future and not self._perm_future.done():
                 log.info("Dismissing pending permission (deferring to Claude)")
                 self._perm_future.set_result({"ask": True})
@@ -201,12 +210,24 @@ class Daemon:
             vibro = request.get("vibro", True)
             text = request.get("text", "")
             subtext = request.get("subtext", "")
+            if text and self._outdated(request):
+                text = subtext = ""  # still make the sound
             await self.serial.send(protocol.notify_msg(sound, vibro, text, subtext))
             return {"status": "ok"}
 
         elif action == "display":
-            text = request.get("text", "")[:21]
-            sub = request.get("subtext", "")[:21]
+            # Claude's last message can arrive just after the end of its turn
+            # and would then look like new work.
+            session = str(request.get("session", ""))
+            if request.get("message") and session in self._ended_sessions:
+                return {"status": "outdated"}
+            if self._outdated(request):
+                return {"status": "outdated"}
+            self._ended_sessions.discard(session)
+            text, sub = request.get("text", ""), request.get("subtext", "")
+            self._working_text = (text, sub)
+            if self._perm_future and not self._perm_future.done():
+                return {"status": "held"}  # do not cover the question
             await self.serial.send(protocol.status_msg(text, sub))
             return {"status": "ok"}
 
@@ -241,9 +262,9 @@ class Daemon:
             return {"status": "ok", "released": released}
 
         elif action == "permission_request":
-            tool = request.get("tool", "Tool")[:21]
-            detail = request.get("detail", "")[:21]
-            log.info("Permission request: %s %s", tool, detail)
+            tool = request.get("tool", "Tool")
+            detail = request.get("detail", "")
+            log.info("Permission request: %s", tool)
 
             if self._perm_future and not self._perm_future.done():
                 log.info("Permission busy, rejecting")
@@ -281,8 +302,21 @@ class Daemon:
                 return {"status": "timeout"}
             finally:
                 self._perm_future = None
+                # Also takes the question off the screen if it was answered elsewhere
+                if self._working_text:
+                    await self.serial.send(protocol.status_msg(*self._working_text))
 
         return {"status": "unknown_action"}
+
+    def _outdated(self, request: dict) -> bool:
+        """Some hooks run in the background and may arrive after a later event."""
+        at = request.get("at")
+        if not isinstance(at, (int, float)):
+            return False
+        if at < self._shown_at:
+            return True
+        self._shown_at = at
+        return False
 
     # Built-in slash commands
     BUILTIN_COMMANDS = [

@@ -105,6 +105,7 @@ The Flipper sends `hello` on the first received `ping` (from the GUI thread), no
 | `plugin/host-bridge/bridge/serial_conn.py` | Reconnect loop, disconnect detection |
 | `plugin/host-bridge/bridge/config.py` | All tunables (timeouts, UUIDs, chunk sizes) |
 | `plugin/scripts/` | Hook scripts for each Claude Code lifecycle event |
+| `plugin/scripts/screen.py` | Decides what the Flipper shows for each event |
 
 ## Runtime Files
 
@@ -127,7 +128,6 @@ Within that directory (`$RUNTIME_DIR` below):
 - PID: `$RUNTIME_DIR/claude-flipper-bridge.pid`
 - Log: `$RUNTIME_DIR/claude-flipper-bridge.log`
 - Session markers (one file per live session): `$RUNTIME_DIR/claude-flipper-bridge.sessions/`
-- Turn stats: `$RUNTIME_DIR/claude-flipper-turn-stats.json` — tool usage counts written by `on-post-tool-use.py`, read by `on-stop.sh`
 - Skip-stop flag: `$RUNTIME_DIR/claude-flipper-skip-stop.flag` — set by hook Bash commands that write directly to the socket, prevents `on-stop.sh` from double-notifying
 
 Outside that directory:
